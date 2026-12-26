@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Start Menu
+Comment=Open the Openbox start menu
+Exec=/usr/local/bin/ipad1-startmenu
+Icon=ipad1-start
+Terminal=false
+Categories=System;
+StartupNotify=false

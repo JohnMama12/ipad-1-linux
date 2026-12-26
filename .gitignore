@@ -1,0 +1,66 @@
+# Default-ignore allowlist policy:
+# Everything is ignored by default so sensitive files (firmware, IPSW,
+# syscfg, schematics, logs), analysis docs, SSH/build-box helper scripts,
+# credentials, temporary 1-off scripts, and ALL touch work can never be
+# accidentally committed.
+*
+
+# Allow repository metadata
+!.gitignore
+
+# Allow core kernel GPIO driver (GPL-2.0-only)
+!btn-work/
+btn-work/*
+!btn-work/gpio-s5l8930.c
+
+# Allow desktop daemons, Openbox/PCManFM/tint2 configs & startup scripts (MIT)
+!desktop-work/
+desktop-work/*
+!desktop-work/Dockerfile
+!desktop-work/build.sh
+!desktop-work/ipad1-buttond.c
+!desktop-work/ipad1-desktopd.c
+!desktop-work/ipad1-startx.sh
+!desktop-work/ipad1-sysinit.sh
+!desktop-work/ipad1-start.desktop
+!desktop-work/ipad1-startmenu
+!desktop-work/autostart.new
+!desktop-work/rc.xml
+!desktop-work/menu.xml
+!desktop-work/tint2rc
+!desktop-work/pcmanfm.conf
+!desktop-work/desktop-items-0.conf
+!desktop-work/libfm.conf
+!desktop-work/index.theme
+!desktop-work/Readme.txt
+!desktop-work/Trash.desktop
+!desktop-work/Trash.directory
+!desktop-work/wallpaper.png
+
+# Allow generic boot/DFU docs (no credentials, no analysis, no touch)
+!docs/
+docs/*
+!docs/DFU_INSTRUCTIONS.md
+
+# Always ignore sensitive / binary / temporary patterns even if un-ignored later
+*.bin
+*.img
+*.raw
+*.log
+*.pdf
+*.ipsw
+*.syscfg
+*.mtprops
+*.orig
+*.deprecated
+*.bak*
+__pycache__/
+firmware/
+re/
+SPILogger/
+trash/
+work_ldo6_delay/
+run4-logs/
+cascadia/
+openiboot-probe/
+alpine-live-stage/

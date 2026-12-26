@@ -1,0 +1,111 @@
+# ~/.config/openbox/autostart
+
+diag() {
+    echo "=== diag $1 $(date) HOME=$HOME USER=$USER DISPLAY=$DISPLAY XAUTHORITY=$XAUTHORITY ==="
+    echo "--- ps ---"
+    ps
+    echo "--- meminfo ---"
+    cat /proc/meminfo
+    echo "--- pressure ---"
+    for p in /proc/pressure/*; do [ -r "$p" ] && { echo "$p:"; cat "$p"; }; done
+    echo "--- oom/kill dmesg ---"
+    dmesg | grep -i -E 'oom|out of memory|killed process|Out of memory' | tail -n 20
+    echo "--- /dev/input ---"
+    ls -la /dev/input /dev/input/by-id /dev/input/by-path 2>&1
+    echo "--- /sys/class/input ---"
+    for d in /sys/class/input/event* /sys/class/input/mouse*; do
+        [ -e "$d" ] && echo "$(basename "$d") name=$(cat "$d/device/name" 2>/dev/null)"
+    done
+    echo "--- usb sysfs ---"
+    for d in /sys/bus/usb/devices/*; do
+        [ -e "$d/idVendor" ] || continue
+        echo "$(basename "$d") id=$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null) class=$(cat "$d/bDeviceClass" 2>/dev/null) speed=$(cat "$d/speed" 2>/dev/null) prod=$(cat "$d/product" 2>/dev/null) drv=$(basename $(readlink "$d/driver" 2>/dev/null))"
+    done
+    echo "--- udev input db ---"
+    udevadm info --export-db 2>/dev/null | grep -E '^P: /devices|^E: (ID_INPUT|ID_INPUT_MOUSE|ID_INPUT_KEYBOARD|ID_INPUT_KEY|ID_INPUT_TOUCHSCREEN|DEVNAME|NAME)=' | head -160
+    echo "--- dmesg tail ---"
+    dmesg | tail -n 150
+    echo "--- xinput ---"
+    xinput list --short 2>&1
+    echo "--- xinput pointer props ---"
+    xinput list-props 'Virtual core pointer' 2>&1 | head -20
+    echo "--- xwininfo tree ---"
+    xwininfo -root -tree 2>&1 | head -160
+    echo "--- xprop root ---"
+    xprop -root _NET_CLIENT_LIST _NET_ACTIVE_WINDOW _NET_WORKAREA 2>&1
+    echo "--- buttond diag ---"
+    tail -n 80 /var/log/ipad1-buttond-diag.log 2>&1
+    echo "--- pcmanfm log ---"
+    tail -n 40 /var/log/ipad1-pcmanfm.log 2>&1
+    echo "=== end diag $1 ==="
+}
+
+# Keep logs on the USB rootfs durable even if power is cut abruptly.
+(
+    while :; do
+        sync
+        sleep 2
+    done
+) &
+
+{
+    echo "=== autostart $(date) HOME=$HOME USER=$USER DISPLAY=$DISPLAY DBUS=$DBUS_SESSION_BUS_ADDRESS XAUTHORITY=$XAUTHORITY ==="
+    echo "--- /dev/input ---"
+    ls -la /dev/input /dev/input/by-id /dev/input/by-path 2>&1
+    echo "--- usb sysfs ---"
+    for d in /sys/bus/usb/devices/*; do
+        [ -e "$d/idVendor" ] || continue
+        echo "$(basename "$d") id=$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null) speed=$(cat "$d/speed" 2>/dev/null) prod=$(cat "$d/product" 2>/dev/null)"
+    done
+    echo "--- ps at autostart ---"
+    ps 2>&1
+} >> /var/log/ipad1-session.log 2>&1
+
+# Wallpaper + live system metrics panel (its own top-right window)
+/usr/local/bin/ipad1-desktopd > /var/log/ipad1-desktopd.log 2>&1 &
+echo "desktopd pid $!" >> /var/log/ipad1-session.log
+sleep 1
+
+# Desktop icons: Trash, Home, files/folders, right-click Create New...
+# Restart loop: if pcmanfm exits/crashes, log it and relaunch.
+(
+    while :; do
+        echo "=== $(date) starting pcmanfm --desktop ==="
+        pcmanfm --desktop
+        rc=$?
+        echo "=== $(date) pcmanfm --desktop exited rc=$rc ==="
+        sync
+        sleep 2
+    done
+) >> /var/log/ipad1-pcmanfm.log 2>&1 &
+echo "pcmanfm-desktop pid $!" >> /var/log/ipad1-session.log
+sleep 1
+
+# Clear stale icon cache so newly installed hicolor icons are picked up
+rm -rf /root/.cache/tint2
+
+# Panel / taskbar with Start button + launchers
+tint2 > /var/log/tint2.log 2>&1 &
+echo "tint2 pid $!" >> /var/log/ipad1-session.log
+sleep 1
+
+# On-screen keyboard: force system defaults (keyboard visible, no floating icon)
+rm -f /tmp/onboard-use-system-defaults
+touch /tmp/onboard-use-system-defaults
+GSETTINGS_BACKEND=memory onboard -d info > /var/log/onboard.log 2>&1 &
+echo "onboard pid $!" >> /var/log/ipad1-session.log
+
+# Physical buttons: Home = menu (double tap = terminal), volume = Up/Down
+# (menu) or Shift+Tab/Tab (apps), Power = Return.
+# Durable diagnostic log is written by the daemon itself via fsync.
+/usr/local/bin/ipad1-buttond > /var/log/ipad1-buttond.log 2>&1 &
+echo "buttond pid $!" >> /var/log/ipad1-session.log
+
+# Diagnostic snapshots at several times after session start
+(
+    sleep 15;  diag DIAG15
+    sleep 30;  diag DIAG45
+    sleep 45;  diag DIAG90
+    sleep 60;  diag DIAG150
+    sleep 60;  sync; diag DIAG210
+) >> /var/log/ipad1-session.log 2>&1 &

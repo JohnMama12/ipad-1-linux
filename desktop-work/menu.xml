@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu xmlns="http://openbox.org/"
+              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xsi:schemaLocation="http://openbox.org/ http://openbox.org/../data/schema/menu.xsd">
+
+    <menu id="root-menu" label="iPad1 Linux">
+        <item label="Terminal">
+            <action name="Execute"><command>lxterminal</command></action>
+        </item>
+        <item label="Files">
+            <action name="Execute"><command>pcmanfm</command></action>
+        </item>
+        <item label="Web Browser">
+            <action name="Execute"><command>netsurf</command></action>
+        </item>
+        <item label="Text Editor">
+            <action name="Execute"><command>lxterminal -e nano</command></action>
+        </item>
+        <item label="Chess">
+            <action name="Execute"><command>lxterminal -e gnuchess</command></action>
+        </item>
+        <separator />
+        <item label="Reboot">
+            <action name="Execute"><command>reboot</command></action>
+        </item>
+        <item label="Power Off">
+            <action name="Execute"><command>poweroff</command></action>
+        </item>
+        <item label="Exit to Console">
+            <action name="Exit" />
+        </item>
+    </menu>
+
+</openbox_menu>

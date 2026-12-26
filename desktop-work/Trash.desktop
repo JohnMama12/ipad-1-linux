@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Trash
+Comment=Open the Trash folder
+Icon=user-trash
+Exec=pcmanfm /root/.local/share/Trash/files
+Terminal=false
+StartupNotify=false

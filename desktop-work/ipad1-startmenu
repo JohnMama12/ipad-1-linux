@@ -1,0 +1,4 @@
+#!/bin/sh
+# Open the Openbox root menu (bound to Super+space) from the tint2 Start icon.
+export DISPLAY="${DISPLAY:-:0}"
+exec /usr/bin/xdotool key Super_L+space
