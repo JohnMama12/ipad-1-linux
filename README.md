@@ -1,80 +1,113 @@
-# iPad 1 (1st Gen, `iPad1,1` / `k48ap`) — Linux 6.17 Boot Guide
+# iPad 1 Linux (Linux 6.17 on `iPad1,1` / `k48ap`)
 
-> **Safety Disclaimer:** This project runs **100% from RAM** (via DFU) and uses a **USB flash drive** (via the Apple Camera Connection Kit) for the Linux root filesystem. It **does NOT write to NAND or NOR**, **does NOT modify iOS files**, and leaves your installed iOS completely intact. Simply rebooting the iPad returns it to stock iOS.
-
----
-
-## Overview
-
-This repository contains the clean userspace desktop layer, GPIO button driver, and Openbox configuration for booting **Linux 6.17** with an **Alpine Linux** rootfs (Openbox, PCManFM, tint2, custom button daemon, wallpaper/metrics daemon) on a first-generation iPad (`iPad1,1`, Apple A4 / S5L8930, 256 MB RAM).
-
-- **Boot chain:** Manual DFU → `loadibec` (limera1n) → OpeniBoot (RAM) → `payload_jump.bin` → Linux 6.17 `zImage` (appended `k48` DTB) → USB ext4 rootfs (`/dev/sda1`) → Xorg + Openbox
-- **No touch driver** is included in this repository. Use the physical buttons or a USB mouse/keyboard (via the Camera Connection Kit).
+> **Important Notice:**
+> - This project **does NOT touch NAND/NOR** and **does NOT modify any iOS files**. Everything boots from RAM via DFU and runs from an external USB flash drive. Simply rebooting the iPad returns it to stock iOS.
+> - **No iOS firmware files are needed**, and **none are included** in this repository.
 
 ---
 
-## What You Need
+## 1. What It Is & How It Works
 
-1. **Hardware**
-   - First-generation iPad (`iPad1,1` / `k48ap`)
-   - 30-pin Dock Connector USB cable (for DFU boot from host PC)
-   - Apple 30-pin **Camera Connection Kit** (USB adapter)
-   - USB flash drive formatted `ext4` with label `ipad1-rootfs` containing the Alpine ARMv7 rootfs
-   - Linux host PC (x86_64 or similar) with `libusb` / `lsusb` and `sudo` access
+This project boots **Linux 6.17** with an **Alpine Linux** desktop environment on a first-generation iPad (`iPad1,1`, Apple A4 / S5L8930 SoC, single-core Cortex-A8, 256 MB RAM).
 
-2. **Host-side boot tools (obtained/built from their upstream repos)**
-   - **`loadibec`** (`libpois0n` / limera1n) — places OpeniBoot in RAM over DFU
-   - **`iBSS.k48ap`** — proprietary Apple bootloader from the iPad 1G IPSW (**not included here**; supply it yourself or let `loadibec` fetch it)
-   - **`ipad_1g_openiboot.bin`** — OpeniBoot 0.3 for iPad 1G (GPL-3.0, e.g., commit `866562f`)
-   - **`oibc`** — OpeniBoot USB ACM console client
+- It uses a **custom-patched OpeniBoot** (not a 1:1 copy of the original OpeniBoot codebase) loaded purely into RAM via **pwned DFU** mode.
+- The boot process is **tethered** (a host computer is required on every boot). There are **no plans to make it untethered** yet.
+- Once booted, the root filesystem lives persistently on a **USB flash drive** connected through the Apple 30-pin **Camera Connection Kit**. (Persistent storage works, though the device should **not** be treated as a fully usable everyday computer.)
 
-3. **Kernel & trampoline binaries**
-   - **`zImage-k48-6.17`** — Linux 6.17 ARMv7 `zImage` with appended `k48` DTB and `gpio-s5l8930` driver (`GPL-2.0-only`)
-   - **`payload_jump.bin`** — 48-byte RAM jump trampoline placed at `0x44000000`
+### Boot Flow
 
----
-
-## Step-by-Step Boot Instructions
-
-### 1. Prepare the USB Rootfs Flash Drive
-Format a single `ext4` partition labeled `ipad1-rootfs` on your flash drive and populate it with the Alpine ARMv7 rootfs plus the built files from `desktop-work/`:
-- Build `ipad1-buttond` and `ipad1-desktopd` using `desktop-work/Dockerfile` and `desktop-work/build.sh` (install to `/usr/local/bin/`).
-- Copy the Openbox/PCManFM/tint2 configs and `wallpaper.png` from `desktop-work/` into their target paths (`/root/.config/openbox/`, `/root/.config/pcmanfm/default/`, `/root/.config/tint2/`, `/usr/share/ipad1/wallpaper.png`, `/etc/profile.d/ipad1-startx.sh`, `/usr/local/bin/ipad1-sysinit.sh`).
-- **Alpine 3.25 note:** `gdk-pixbuf 2.44.8` compiles `glycin` (`bwrap`) directly into `libgdk_pixbuf-2.0.so.0`, which fails to render PNG wallpapers/icons on low-RAM ARMv7. Use `gdk-pixbuf 2.42.12` from `alpine:3.22` (pure C PNG/JPEG loaders) so `pcmanfm --desktop` renders both the wallpaper and icons properly.
-- **Console printk note:** `ipad1-sysinit.sh` and `ipad1-startx.sh` run `echo "1 4 1 7" > /proc/sys/kernel/printk` so kernel `pr_err` button logs do not overwrite Xorg's framebuffer.
-- Run `sync` and cleanly unmount the flash drive before unplugging it.
-
-### 2. Enter DFU Mode on the iPad
-See [`docs/DFU_INSTRUCTIONS.md`](docs/DFU_INSTRUCTIONS.md) for detailed timing. In short:
-1. Connect the iPad to the Linux host PC via the 30-pin cable.
-2. Hold **Power + Home** for ~10 seconds (screen turns off).
-3. Release **Power**, keep holding **Home** for ~10 more seconds.
-4. Confirm the host sees DFU mode (`05ac:1227`) via `lsusb`.
-
-### 3. Load OpeniBoot into RAM
-```bash
-sudo ./loadibec ./ipad_1g_openiboot.bin
+```mermaid
+flowchart LR
+    A["DFU Mode"] --> B["pwnDFU<br/>(limera1n / loadibec)"]
+    B --> C["Custom Patched<br/>OpeniBoot (RAM)"]
+    C --> D["Linux 6.17 Kernel<br/>(zImage + k48 DTB)"]
+    D --> E["USB Rootfs<br/>(ext4 on /dev/sda1)"]
+    E --> F["Boot to Desktop<br/>(Xorg + Openbox)"]
 ```
-Wait until the iPad re-enumerates on USB as OpeniBoot ACM (`0525:1280`).
 
-### 4. Upload and Boot Linux 6.17
-Connect via `oibc`, upload the kernel and trampoline into RAM, verify the `zImage` magic (`0x016f2818`), and jump via `bootmem`:
-```text
-!./zImage-k48-6.17@0x44100000
-md 0x44100024 4
-!./payload_jump.bin@0x44000000
-md 0x44000000 4
-bootmem 0x44000000 3593 console=tty0 fbcon=map:0 loglevel=8 panic=0 root=/dev/sda1 rootwait rootfstype=ext4
-```
-(No NAND or NOR writes occur — everything is executed from RAM.)
+### Rootfs & Included Software
 
-### 5. Attach the USB Flash Drive
-Unplug the host PC cable and plug the `ipad1-rootfs` flash drive into the iPad using the **Camera Connection Kit**. The kernel waits for `/dev/sda1`, mounts the Alpine rootfs, starts Xorg, and launches Openbox.
+- **Base OS:** **Alpine Linux `3.25.1`** (`armhf` / ARMv7, `musl`).
+  - *Note:* `gdk-pixbuf` is pinned to `2.42.12` (from Alpine `3.22`) so PNG wallpapers and desktop icons decode directly in C instead of through Alpine 3.25's sandboxed `glycin` loader, which struggles on the iPad's low-RAM single-core kernel.
+- **Window Manager & Desktop Setup:**
+  - `xorg-server` (`fbdev` driver, 1024×768 CPU-only framebuffer)
+  - `openbox` (window manager with custom `rc.xml`, `menu.xml`, and `autostart`)
+  - `pcmanfm --desktop` (desktop icons: `Home`, `Readme.txt`, `Trash`, plus file manager)
+  - `tint2` (bottom taskbar with Start button, launchers, and clock)
+  - `ipad1-desktopd` (custom MIT-licensed daemon that renders the `Think Linux.` wallpaper and a live top-right system metrics overlay)
+  - `ipad1-buttond` (custom MIT-licensed daemon that maps physical iPad buttons to Openbox/app controls)
+- **Included Apps & Utilities:** `lxterminal`, `netsurf` (web browser), `onboard` (on-screen keyboard), `nano`, `gnuchess`, `dbus`, `busybox`.
 
 ---
 
-## Physical Button Controls in Openbox (`ipad1-buttond`)
+## 2. Desktop Preview (QEMU Screenshots)
 
+> *Note: The screenshots below were captured from **QEMU** during development. The desktop on a real iPad 1 looks nearly identical (the metrics panel will reflect the iPad's 1 CPU / ~222 MB RAM).*
+
+| Desktop (Wallpaper, Icons, Metrics, Taskbar) | File Manager (`pcmanfm`) |
+|---|---|
+| ![QEMU Desktop](docs/images/qemu-desktop.png) | ![QEMU File Manager](docs/images/qemu-file-manager.png) |
+
+---
+
+## 3. What Works & What Doesn't
+
+### Working
+- **CPU-only framebuffer (`1024×768`)** and full Xorg + Openbox desktop (icons, wallpaper, taskbar, live metrics).
+- **Partial PMU support** — enough to enable **USB OTG host mode** power (`VLDO_6`) so the Camera Connection Kit and flash drive work.
+- **USB flash drive rootfs** (persistent `ext4` storage on `/dev/sda1`).
+- **USB mouse and keyboard** — a **USB hub** (ideally a **powered USB hub**) is required because the Camera Connection Kit only has **one** USB port, which is already occupied by the rootfs flash drive.
+- **Physical buttons:** **Power**, **Home**, **Volume Up**, and **Volume Down** are confirmed working. *(They are wired directly to the S5L8930 SoC GPIO block `GPIO0`–`GPIO4`, so the **PMU is not required** for the buttons.)*
+- **USB RNDIS networking (supported, disabled by default):** The kernel builds `CONFIG_USB_DWC2_DUAL_ROLE=y` with `CONFIG_USB_ETH=m` and `CONFIG_USB_ETH_RNDIS=y`. On a normal desktop boot, **RNDIS is disabled** because the single USB port stays in **host mode** for the Camera Connection Kit flash drive. In the initramfs shell, switching roles via `usb-role device` loads `g_ether` for RNDIS / internet sharing (note: you cannot use the USB flash drive and RNDIS at the same time on the single port).
+
+### Not Working
+- **Touchscreen** — *intentionally excluded from this repo.* Due to hardware quirks, prior attempts tried loading firmware files, but the touch controller chip refused them, so touch work was left out of this repository.
+- **GPU (PowerVR SGX535)** — not supported; graphics run purely on the CPU framebuffer.
+- **Wi-Fi** — not working.
+- **Bluetooth** — not working.
+- **Ambient light sensor** — not working.
+- **Battery indicator / sensing** — not working.
+  - **Charge your iPad fully before booting.** Linux cannot read battery percentage yet and may fully deplete the battery during use.
+- **No charging while booted to desktop** — a major hardware limitation: the iPad **cannot be charged while the Camera Connection Kit is plugged in**.
+- **No graceful USB removal/reinsertion** — if the main rootfs flash drive is unplugged while Linux is running, the iPad will **not** cleanly recover and will likely require a full reboot.
+- **Tethered boot only** — must be booted from a host computer over DFU every time; no plans for untethered boot yet.
+
+---
+
+## 4. How to Boot It
+
+### Step 1: Dependencies Not Included in This Repo
+You will need:
+- A first-generation iPad (`iPad1,1`), **fully charged**
+- A 30-pin Dock Connector USB cable and a Linux host PC (with `lsusb`, `sudo`, and Python/`paramiko` if using a remote runner)
+- An Apple 30-pin **Camera Connection Kit** (**required** to boot to the desktop — without it, the iPad will stay stuck waiting on the Linux kernel console)
+- A USB flash drive (and optionally a **powered USB hub** if you also want to connect a USB mouse/keyboard)
+- Host-side pwnDFU / OpeniBoot client tools (`loadibec`, `oibc`) built from their upstream repos
+
+### Step 2: Download the Release Files
+Download the included **OpeniBoot binary** (`ipad_1g_openiboot.bin`), **Linux 6.17 kernel** (`zImage-k48-6.17` + `payload_jump.bin`), and **rootfs image/archive**.
+
+### Step 3: Prepare the Flash Drive
+Write the downloaded rootfs to your USB flash drive as an `ext4` partition labeled `ipad1-rootfs`.
+
+### Step 4: Enter DFU Mode & Run the Handoff Script
+1. Connect the iPad to your Linux host PC with the 30-pin cable.
+2. Put the iPad into **DFU mode**:
+   - Press and hold **Power + Home** for **10 seconds**.
+   - Release **Power**, and keep holding **Home** for another **10 seconds**.
+   - Verify with `lsusb` that the host sees DFU mode (`05ac:1227`).
+   - *Troubleshooting:* If the screen fails to show a white screen after a few seconds or suddenly starts booting normally (**Apple logo**), press and hold **Power + Home** until the screen powers off completely (it may take a couple of tries if the Apple logo keeps appearing). Wait a couple of seconds, then try entering DFU mode again.
+3. Run the handoff script on your host PC. It will exploit DFU, load the custom patched OpeniBoot into RAM, upload `zImage-k48-6.17` and `payload_jump.bin`, and jump into Linux.
+4. You will know **Linux has started booting** as soon as a **colored bar screen** appears right after OpeniBoot.
+
+### Step 5: Plug In the Camera Connection Kit & Boot to Desktop
+1. Once you see the **Linux console with Tux in the upper-left corner**, unplug the host cable and plug in the **Camera Connection Kit** with the rootfs USB flash drive inserted.
+   - *(Note: The kernel uses `rootwait`, so it actually waits **indefinitely** for `/dev/sda1` rather than timing out at 60 seconds — plugging it in promptly simply gets you to the desktop faster.)*
+   - *Generic adapters:* If you are using a generic 2-in-1 Camera Connection Kit / SD card reader adapter, make sure the physical switch is flicked to **USB**.
+2. Wait a few seconds for the rootfs to mount and start Xorg/Openbox. The desktop will appear with the wallpaper, taskbar, metrics overlay, and desktop icons.
+3. **Performance note:** The first-generation iPad is slow (single-core Cortex-A8, 256 MB RAM, USB 2.0 flash drive). Launching apps and opening menus may take longer than usual.
+
+### Navigating with Physical Buttons (No Keyboard/Mouse)
 | Button | Action |
 |---|---|
 | **Home (single tap)** | Open Openbox root menu (`Super+space`) / close menu (`Escape`) |
@@ -86,18 +119,14 @@ Unplug the host PC cable and plug the `ipad1-rootfs` flash drive into the iPad u
 
 ---
 
-## Repository Contents & Licensing
+## 5. Returning to iOS
 
-- **`btn-work/gpio-s5l8930.c`** — `GPL-2.0-only` (Linux kernel GPIO button driver for S5L8930).
-- **`desktop-work/`** — `MIT` (`ipad1-buttond.c`, `ipad1-desktopd.c`, Openbox/PCManFM/tint2 configs, startup scripts, wallpaper).
-- **External / upstream components (not bundled here):**
-  - Linux 6.17 kernel (`GPL-2.0-only`)
-  - OpeniBoot (`GPL-3.0` — kept strictly separate from the kernel)
-  - Alpine Linux userspace packages (see Alpine mirrors / aports for corresponding sources)
-  - Apple `iBSS.k48ap` / IPSW firmware (proprietary — **never distributed** in this repo)
+Because nothing is written to NAND/NOR and no iOS files are modified, simply hold **Power + Home** to force a reboot and the iPad will boot straight back into stock iOS.
 
 ---
 
-## Returning to iOS
+## 6. Licensing
 
-Since nothing is written to NAND or NOR, simply hold **Power + Home** to force a reboot, and the iPad will boot straight back into stock iOS.
+- **`btn-work/gpio-s5l8930.c`:** `GPL-2.0-only` (based on S5L8930 register maps; no GPL-3.0 code copied).
+- **`desktop-work/ipad1-buttond.c` & `desktop-work/ipad1-desktopd.c`:** `MIT`.
+- **External components:** Linux 6.17 (`GPL-2.0-only`), custom OpeniBoot (`GPL-3.0`, kept separate from the kernel), Alpine Linux packages (see Alpine mirrors for corresponding sources).

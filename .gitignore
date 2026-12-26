@@ -38,10 +38,14 @@ desktop-work/*
 !desktop-work/Trash.directory
 !desktop-work/wallpaper.png
 
-# Allow generic boot/DFU docs (no credentials, no analysis, no touch)
+# Allow generic boot/DFU docs & QEMU README screenshots
 !docs/
 docs/*
 !docs/DFU_INSTRUCTIONS.md
+!docs/images/
+docs/images/*
+!docs/images/qemu-desktop.png
+!docs/images/qemu-file-manager.png
 
 # Always ignore sensitive / binary / temporary patterns even if un-ignored later
 *.bin
