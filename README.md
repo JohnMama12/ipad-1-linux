@@ -1,5 +1,9 @@
 # iPad 1 Linux (Linux 6.17 on `iPad1,1` / `k48ap`)
 
+AI assistance notice
+---
+This project was created entirely with the use of various AI tools including, OpenCode, Github Copilot, Antigravity and Codex. 
+
 > **Important Notice:**
 > - This project **does NOT touch NAND/NOR** and **does NOT modify any iOS files**. Everything boots from RAM via DFU and runs from an external USB flash drive. Simply rebooting the iPad returns it to stock iOS.
 > - **No iOS firmware files are needed**, and **none are included** in this repository.
