@@ -47,6 +47,17 @@ docs/images/*
 !docs/images/qemu-desktop.png
 !docs/images/qemu-file-manager.png
 
+# Allow reproducible rootfs build script
+!scripts/
+scripts/*
+!scripts/build-rootfs.sh
+
+# Release binaries & build outputs (ALWAYS ignored)
+release/
+build-rootfs-work/
+*.tar.gz
+*.sha256
+
 # Always ignore sensitive / binary / temporary patterns even if un-ignored later
 *.bin
 *.img
