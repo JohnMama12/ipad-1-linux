@@ -154,7 +154,7 @@ Write the downloaded rootfs to your USB flash drive as an `ext4` partition label
    ```
 5. You will know **Linux has started booting** when the framebuffer turns magenta and kernel console messages begin (the Linux console with Tux in the upper-left corner).
 
-> **Optional automation:** from the directory containing the release files and the `syringe/` and `OiBC/` clones, this repository's [`handoff_617_run.py`](handoff_617_run.py) automates steps 3–5 of this procedure locally on Linux (no SSH/paramiko/remote host required):
+> **Optional automation:** from the directory containing the release files and the `syringe/` and `OiBC/` clones, this repository's [`handoff_617_run.py`](handoff_617_run.py) automates steps 3–5 of this procedure locally on Linux:
 > ```sh
 > sudo python3 handoff_617_run.py
 > # or, if OpeniBoot is already running:
