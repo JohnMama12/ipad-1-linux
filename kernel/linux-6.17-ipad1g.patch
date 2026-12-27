@@ -1,0 +1,2467 @@
+diff --git a/arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts b/arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts
+index e2828f9cad332daa85e5b610143b45bf5096e697..306d969903ba2c57ef012b01384dfe2f838a2091 100644
+--- a/arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts
++++ b/arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts
+@@ -7,12 +7,153 @@
+  */
+ /dts-v1/;
+ #include "s5l8930.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/linux-event-codes.h>
++
++/*
++ * iPad 1 (k48 / S5L8930) - Touch + WiFi porting
++ *
++ * Peripheral base addresses/IRQs from openiboot plat-a4 (S5L8930):
++ *   - GPIO  : 0xBFA00000, IRQ 0x74 (116 -> VIC3 local 20)
++ *   - SPI1  : 0x82100000, IRQ 0x1E (30 -> VIC0 local 30)  -> Z2 touch
++ *   - SDIO  : 0x80000000, IRQ 0x26 (38 -> VIC1 local 6)   -> BCM4329 WiFi
++ *
++ * Touch wiring verified against the k48ap DeviceTree from iOS 3.2.2 and the
++ * iPad 1 schematic (820-2740): GRAPE (BCM5973/5974 + CD3240A1, "Z2") sits on
++ * SPI1 with mode 3, 4.5 MHz:
++ *   - Chip select : GPIO 49 (AP_GRAPE_CS_N -> SPI1_SSIN / ball V2)
++ *   - Reset       : GPIO 20 (AP_GRAPE_RESET_L, active low)
++ *   - ATN         : GPIO 21 (AP_GRAPE_HOST_INT_L, active low)
++ *   - FW download : GPIO 15 (GRAPE_FW_DNLD_EN_L, active low)
++ *   - Power       : PMU VLDO_11 (PP3V0_GRAPE), LDO index 10 @ 3000 mV
++ *   - Backlight   : GPIO 163 (0x1403) - must NOT be used as touch ATN!
++ */
+ 
+ / {
+ 	model = "Apple iPad";
+ 	compatible = "apple,k48", "samsung,s5l8930";
+ 	chassis-type = "tablet";
+ 
++	/* GPIO controller - Apple pinctrl GPIO IP (matches plat-a4 register map)
++	   Provides reset GPIO and ATN interrupt for the Z2 touchscreen. */
++	gpio: gpio@bfa00000 {
++		compatible = "apple,s5l8930-gpio";
++		reg = <0xBFA00000 0x1000>;
++		interrupt-parent = <&vic3>;
++		interrupts = <20>;         /* GPIO_INTERRUPT 0x74=116 -> VIC3 local 20 */
++		interrupt-controller;
++		#interrupt-cells = <2>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		apple,npins = <224>;
++		/*
++		 * GPIO0..GPIO4 are the physical buttons; enable the AP's
++		 * internal pull-ups so the active-low lines idle high
++		 * (iPad 1 schematic 051-8245, sheet "AP MAIN").
++		 */
++		apple,pullup-pins = <0 1 2 3 4>;
++		status = "okay";
++	};
++
++	/*
++	 * Physical buttons, wired straight to A4 GPIOs (schematic 051-8245):
++	 *   GPIO0 HOME_L (ball F6)       -> Home
++	 *   GPIO1 ONOFF_L (ball B6)      -> Power
++	 *   GPIO2 AUD_VOL_UP_L (ball B7) -> Volume Up
++	 *   GPIO3 AUD_VOL_DOWN_L (D9)    -> Volume Down
++	 *   GPIO4 RINGER_A (ball D5)     -> ringer switch (not mapped yet)
++	 * Pushing a button shorts the line to GND, hence GPIO_ACTIVE_LOW.
++	 * gpio-keys requests both edges (the GPIOIC autoflip mode).
++	 */
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		home {
++			label = "Home";
++			linux,code = <KEY_HOME>;
++			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
++		};
++
++		power {
++			label = "Power";
++			linux,code = <KEY_POWER>;
++			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
++		};
++
++		volumeup {
++			label = "Volume Up";
++			linux,code = <KEY_VOLUMEUP>;
++			gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
++		};
++
++		volumedown {
++			label = "Volume Down";
++			linux,code = <KEY_VOLUMEDOWN>;
++			gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/* SPI1 - Apple GRAPE ("Z2") touch controller. */
++	spi1: spi@82100000 {
++		compatible = "apple,s5l8930-spi";
++		reg = <0x82100000 0x1000>;
++		interrupt-parent = <&vic0>;
++		interrupts = <30>;         /* SPI1_IRQ 0x1e=30 -> VIC0 local 30 */
++		clocks = <&osc24M>;
++		/*
++		 * No cs-gpios here: the SPI core would claim GPIO 49 and toggle it
++		 * around every spi_sync_transfer(), while apple-z2 drives the line
++		 * itself (HXT_IOC_SET_CS) and keeps it low across a whole z2-boot
++		 * chip-select window.  The controller's native CS stays deasserted
++		 * (SPPIN_NCS) in spi-s5l8930.c.
++		 */
++		status = "okay";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* GRAPE multitouch, HBPP/Z2 protocol over SPI. */
++		touch@0 {
++			compatible = "apple,z2-multitouch";
++			reg = <0>;
++			spi-max-frequency = <4500000>;   /* openiboot FAST_SPEED */
++			/* Mode 3: openiboot's touch driver used cpol=1 cpha=1. */
++			spi-cpol;
++			spi-cpha;
++			/*
++			 * Polarity flags match apple-z2.c's gpiod calls:
++			 * reset/cs are asserted with logical 0 and released with 1;
++			 * download is active-low (GPIOD_OUT_LOW at probe = disabled);
++			 * irq is active-low (gpiod_get_value() > 0 = ATN asserted).
++			 */
++			reset-gpios = <&gpio 20 0>;      /* AP_GRAPE_RESET_L */
++			cs-gpios = <&gpio 49 0>;         /* AP_GRAPE_CS_N */
++			download-gpios = <&gpio 15 1>;   /* GRAPE_FW_DNLD_EN_L */
++			irq-gpios = <&gpio 21 1>;        /* AP_GRAPE_HOST_INT_L */
++			/* apple-z2.c needs a struct clk (the digitizer's own 32 kHz
++			 * clock comes from the PMU and is left enabled by iBoot). */
++			clocks = <&osc24M>;
++			status = "okay";
++		};
++	};
++
++	/* SDIO host - BCM4329 WiFi (openiboot used SDIO @0x80000000, IRQ 0x26). */
++	sdio: sdio@80000000 {
++		compatible = "apple,a4-sdio";
++		reg = <0x80000000 0x1000>;
++		interrupt-parent = <&vic1>;
++		interrupts = <6>;          /* SDIO_INTERRUPT 0x26=38 -> VIC1 local 6 */
++		bus-width = <4>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		status = "okay";
++
++		wifi@1 {
++			compatible = "brcm,bcm4329";
++			reg = <1>;
++			status = "okay";
++		};
++	};
++
+ 	chosen {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+@@ -51,3 +192,22 @@ ramoops: ramoops@ffe0000 {
+ 		};
+ 	};
+ };
++
++/* --- USB OTG host support (CCK) --- */
++/*
++ * S5L8930 USB OTG controller: the USB_ID ball is only routed to a test point
++ * (TP_USB_ID) on iPad 1, so hardware ID-pin role detection cannot work.
++ * Register the DWC2 role switch so userspace can force host mode, and default
++ * to host so a Camera Connection Kit (CCK) works automatically after boot.
++ * `usb-role device` switches back to gadget/RNDIS mode at runtime.
++ */
++&usbphy {
++	ref-clock-sel = <3>;
++};
++
++&usbotg_hs {
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "host";
++	apple,ipad1-usb-host-quirk;
++};
+diff --git a/arch/arm/mach-s5l8930/mach-s5l8930.c b/arch/arm/mach-s5l8930/mach-s5l8930.c
+index 96f825296dd08f15c515a7dd9958c5c7c7dfcfb0..1be26169b49f163339376346c1e19ab656c5593e 100644
+--- a/arch/arm/mach-s5l8930/mach-s5l8930.c
++++ b/arch/arm/mach-s5l8930/mach-s5l8930.c
+@@ -12,6 +12,43 @@
+ #include <asm/system_misc.h>
+ #include <linux/io.h>
+ 
++/*
++ * PMGR0 clock gates.  openiboot only leaves a small default set enabled and
++ * SPI2 (Z2 touch) is not part of it, so the mainline apple-spi driver times
++ * out.  The A4 PMGR has no mainline clock driver yet; enable the SPI gates
++ * directly before the SPI controller probes.
++ */
++#define S5L8930_PMGR0_BASE		0xbf100000
++#define S5L8930_PMGR0_SIZE		0x2000
++#define S5L8930_CLOCK_GATE_BASE	0x1010
++#define S5L8930_GATE_SPI0		0x2b
++#define S5L8930_GATE_SPI4		0x2f
++
++static int __init s5l8930_ungate_spi(void)
++{
++	void __iomem *pmgr;
++	unsigned int gate;
++
++	pmgr = ioremap(S5L8930_PMGR0_BASE, S5L8930_PMGR0_SIZE);
++	if (!pmgr)
++		return -ENOMEM;
++
++	for (gate = S5L8930_GATE_SPI0; gate <= S5L8930_GATE_SPI4; gate++) {
++		void __iomem *reg = pmgr + S5L8930_CLOCK_GATE_BASE + gate * 4;
++		u32 val = readl(reg);
++
++		/* Request on (low nibble) and wait for the status nibble. */
++		writel(val | 0xf, reg);
++		while ((readl(reg) & 0xf) != ((readl(reg) >> 4) & 0xf))
++			cpu_relax();
++		pr_info("s5l8930: clock gate 0x%02x -> 0x%08x\n", gate, readl(reg));
++	}
++
++	iounmap(pmgr);
++	return 0;
++}
++postcore_initcall(s5l8930_ungate_spi);
++
+ // From the clksrc
+ extern void s5l8930_timer_reboot(void);
+ 
+diff --git a/drivers/gpio/Kconfig b/drivers/gpio/Kconfig
+index e43abb322fa6e15f19f2f498aa5adea03e6cd3bf..c13e43798bf9f72c50508cb6b68cf855eb81f209 100644
+--- a/drivers/gpio/Kconfig
++++ b/drivers/gpio/Kconfig
+@@ -2016,3 +2016,10 @@ endif
+ 
+ config DEV_SYNC_PROBE
+ 	tristate
++
++config GPIO_S5L8930
++	tristate "Apple S5L8930 GPIO support"
++	depends on GPIOLIB && OF
++	help
++	  Say Y here to support the Apple S5L8930 GPIO controller
++	  found on the iPad 1 (k48).
+diff --git a/drivers/gpio/Makefile b/drivers/gpio/Makefile
+index 379f55e9ed1e69cd9c5745f8643541b85953db1c..727bcbee1a508bfb30a2d64ea6bd822f885c2cba 100644
+--- a/drivers/gpio/Makefile
++++ b/drivers/gpio/Makefile
+@@ -214,3 +214,4 @@ obj-$(CONFIG_GPIO_XTENSA)		+= gpio-xtensa.o
+ obj-$(CONFIG_GPIO_ZEVIO)		+= gpio-zevio.o
+ obj-$(CONFIG_GPIO_ZYNQ)			+= gpio-zynq.o
+ obj-$(CONFIG_GPIO_ZYNQMP_MODEPIN)	+= gpio-zynqmp-modepin.o
++obj-$(CONFIG_GPIO_S5L8930) += gpio-s5l8930.o
+diff --git a/drivers/gpio/gpio-s5l8930.c b/drivers/gpio/gpio-s5l8930.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..40b921fccb266b7b9f90b6189f54eba56f0623de
+--- /dev/null
++++ b/drivers/gpio/gpio-s5l8930.c
+@@ -0,0 +1,388 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Apple S5L8930 (plat-a4) GPIO driver + GPIOIC interrupt controller
++ *
++ * Based on openiboot plat-a4/gpio.h register map.
++ * Not derived from Asahi Linux code.
++ *
++ * GPIO block at 0xBFA00000. Each pin occupies one 32-bit register at
++ * offset 4 * pin:
++ *
++ *   bit 0   : DATA        (input level / output value)
++ *   bits 1-3: MODE        (1 = output, 0 = input)
++ *   bit 9   : INPUT_ENABLE
++ *
++ * GPIOIC (interrupt controller) registers are at offset 0x800+ from the
++ * same base, per group of 32 pins (group = pin >> 5):
++ *
++ *   0x800 + 4*group : GPIOIC_DISABLE  (interrupt enable clear)
++ *   0x840 + 4*group : GPIOIC_ENABLE   (interrupt enable set)
++ *   0x880 + 4*group : GPIOIC_INTSTS   (interrupt status, write 1 to clear)
++ *
++ * All pins in a group share one interrupt line that goes to VIC3 local 20
++ * (GPIO_INTERRUPT 0x74 = IRQ 116).
++ */
++
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/of.h>
++#include <linux/of_device.h>
++#include <linux/of_irq.h>
++#include <linux/gpio/driver.h>
++#include <linux/irq.h>
++#include <linux/io.h>
++#include <linux/err.h>
++
++struct s5l8930_gpio {
++	struct gpio_chip chip;
++	void __iomem *base;
++	int parent_irq;
++};
++
++#define REG_GPIO(pin)		(4 * (pin))
++#define REG_GPIO_DATA		BIT(0)
++#define REG_GPIO_MODE		GENMASK(3, 1)
++#define REG_GPIO_MODE_OUT	1
++#define REG_GPIO_MODE_IRQ_RISING	0x8
++#define REG_GPIO_MODE_IRQ_FALLING	0xa
++#define REG_GPIO_MODE_IRQ_BOTH		0xc
++#define REG_GPIO_INPUT_ENABLE	BIT(9)
++
++/* Pin pull configuration: bits 8:7 (match openiboot gpio_pulldown_configure) */
++#define REG_GPIO_PULL_MASK	GENMASK(8, 7)
++#define REG_GPIO_PULL_DISABLE	0
++#define REG_GPIO_PULL_DOWN	1
++#define REG_GPIO_PULL_UP	3
++
++#define REG_GPIOIC_DISABLE(pin)	(0x800 + 4 * ((pin) >> 5))
++#define REG_GPIOIC_ENABLE(pin)	(0x840 + 4 * ((pin) >> 5))
++#define REG_GPIOIC_INTSTS(pin)	(0x880 + 4 * ((pin) >> 5))
++
++#define GPIO_NUM_GROUPS		7
++
++static void s5l8930_gpio_set_pull(struct s5l8930_gpio *g, unsigned int pin,
++				  u32 pull)
++{
++	u32 reg = readl_relaxed(g->base + REG_GPIO(pin));
++
++	reg &= ~REG_GPIO_PULL_MASK;
++	reg |= FIELD_PREP(REG_GPIO_PULL_MASK, pull);
++	writel_relaxed(reg, g->base + REG_GPIO(pin));
++}
++
++/*
++ * K48 physical buttons on GPIO0..GPIO4 (schematic 051-8245):
++ * HOME, POWER, VOL+, VOL- are active-low push buttons; RINGER is a switch.
++ * Log every edge to the kernel console so the mapping can be verified
++ * before any userspace button daemon is running.
++ */
++static const char * const s5l8930_button_names[] = {
++	"HOME", "POWER", "VOL+", "VOL-", "RINGER",
++};
++
++static void s5l8930_gpio_log_button(struct s5l8930_gpio *g, unsigned int pin)
++{
++	u32 level;
++
++	if (pin >= ARRAY_SIZE(s5l8930_button_names))
++		return;
++
++	level = readl_relaxed(g->base + REG_GPIO(pin)) & REG_GPIO_DATA;
++	if (pin < 4)
++		pr_err("ipad1-button: %s (GPIO%u) %s (level=%u)\n",
++		       s5l8930_button_names[pin], pin,
++		       level ? "released" : "PRESSED", level);
++	else
++		pr_err("ipad1-button: %s (GPIO%u) level=%u\n",
++		       s5l8930_button_names[pin], pin, level);
++}
++
++static int s5l8930_gpio_get_direction(struct gpio_chip *chip,
++				      unsigned int offset)
++{
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	u32 reg;
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	if (FIELD_GET(REG_GPIO_MODE, reg) == REG_GPIO_MODE_OUT)
++		return GPIO_LINE_DIRECTION_OUT;
++	return GPIO_LINE_DIRECTION_IN;
++}
++
++static int s5l8930_gpio_get(struct gpio_chip *chip, unsigned int offset)
++{
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	u32 reg;
++	int value;
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	value = !!(reg & REG_GPIO_DATA);
++	return value;
++}
++
++static int s5l8930_gpio_set(struct gpio_chip *chip, unsigned int offset,
++			    int value)
++{
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	u32 reg;
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	reg &= ~REG_GPIO_DATA;
++	if (value)
++		reg |= REG_GPIO_DATA;
++	writel_relaxed(reg, g->base + REG_GPIO(offset));
++	return 0;
++}
++
++static int s5l8930_gpio_direction_input(struct gpio_chip *chip,
++					unsigned int offset)
++{
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	u32 reg;
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	reg &= ~REG_GPIO_MODE;
++	reg &= ~REG_GPIO_INPUT_ENABLE;
++	writel_relaxed(reg, g->base + REG_GPIO(offset));
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	reg |= REG_GPIO_INPUT_ENABLE;
++	writel_relaxed(reg, g->base + REG_GPIO(offset));
++	return 0;
++}
++
++static int s5l8930_gpio_direction_output(struct gpio_chip *chip,
++					 unsigned int offset, int value)
++{
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	u32 reg;
++
++	reg = readl_relaxed(g->base + REG_GPIO(offset));
++	reg &= ~REG_GPIO_MODE;
++	reg |= FIELD_PREP(REG_GPIO_MODE, REG_GPIO_MODE_OUT);
++	if (value)
++		reg |= REG_GPIO_DATA;
++	else
++		reg &= ~REG_GPIO_DATA;
++	writel_relaxed(reg, g->base + REG_GPIO(offset));
++	return 0;
++}
++
++static const struct gpio_chip s5l8930_gpio_chip = {
++	.label			= "s5l8930-gpio",
++	.owner			= THIS_MODULE,
++	.get_direction		= s5l8930_gpio_get_direction,
++	.get			= s5l8930_gpio_get,
++	.set			= s5l8930_gpio_set,
++	.direction_input	= s5l8930_gpio_direction_input,
++	.direction_output	= s5l8930_gpio_direction_output,
++	.base			= -1,
++	.can_sleep		= false,
++};
++
++/* ---- interrupt controller ---- */
++
++static void s5l8930_gpio_irq_ack(struct irq_data *d)
++{
++	struct gpio_chip *gc = irq_data_get_irq_chip_data(d);
++	struct s5l8930_gpio *g = gpiochip_get_data(gc);
++	unsigned int pin = irqd_to_hwirq(d);
++
++	writel_relaxed(BIT(pin % 32), g->base + REG_GPIOIC_INTSTS(pin));
++}
++
++static void s5l8930_gpio_irq_mask(struct irq_data *d)
++{
++	struct gpio_chip *gc = irq_data_get_irq_chip_data(d);
++	struct s5l8930_gpio *g = gpiochip_get_data(gc);
++	unsigned int pin = irqd_to_hwirq(d);
++
++	writel_relaxed(BIT(pin % 32), g->base + REG_GPIOIC_DISABLE(pin));
++}
++
++static void s5l8930_gpio_irq_unmask(struct irq_data *d)
++{
++	struct gpio_chip *gc = irq_data_get_irq_chip_data(d);
++	struct s5l8930_gpio *g = gpiochip_get_data(gc);
++	unsigned int pin = irqd_to_hwirq(d);
++	u32 gpio_reg;
++
++	gpio_reg = readl_relaxed(g->base + REG_GPIO(pin));
++	if ((gpio_reg & 0x0c) == 0x04)
++		writel_relaxed(BIT(pin % 32),
++			       g->base + REG_GPIOIC_INTSTS(pin));
++	writel_relaxed(BIT(pin % 32), g->base + REG_GPIOIC_ENABLE(pin));
++	if (pin == 21)
++		dev_info(g->chip.parent,
++			 "ATN GPIOIC unmask: enable=0x%08x status=0x%08x\n",
++			 readl_relaxed(g->base + REG_GPIOIC_ENABLE(pin)),
++			 readl_relaxed(g->base + REG_GPIOIC_INTSTS(pin)));
++}
++
++static int s5l8930_gpio_irq_set_type(struct irq_data *d, unsigned int type)
++{
++	struct gpio_chip *chip = irq_data_get_irq_chip_data(d);
++	struct s5l8930_gpio *g = gpiochip_get_data(chip);
++	unsigned int pin = irqd_to_hwirq(d);
++	u32 reg, mode;
++
++	switch (type) {
++	case IRQ_TYPE_EDGE_FALLING:
++		mode = REG_GPIO_MODE_IRQ_FALLING;
++		break;
++	case IRQ_TYPE_EDGE_RISING:
++		mode = REG_GPIO_MODE_IRQ_RISING;
++		break;
++	case IRQ_TYPE_EDGE_BOTH:
++		mode = REG_GPIO_MODE_IRQ_BOTH;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	reg = readl_relaxed(g->base + REG_GPIO(pin));
++	reg &= ~REG_GPIO_MODE;
++	reg |= mode | REG_GPIO_INPUT_ENABLE;
++	writel_relaxed(reg, g->base + REG_GPIO(pin));
++
++	return 0;
++}
++
++static const struct irq_chip s5l8930_gpio_irqchip = {
++	.name		= "s5l8930-gpio",
++	.irq_ack	= s5l8930_gpio_irq_ack,
++	.irq_mask	= s5l8930_gpio_irq_mask,
++	.irq_unmask	= s5l8930_gpio_irq_unmask,
++	.irq_set_type	= s5l8930_gpio_irq_set_type,
++	.flags		= IRQCHIP_IMMUTABLE,
++};
++
++static void s5l8930_gpio_irq_handler(struct irq_desc *desc)
++{
++	struct irq_chip *chip = irq_desc_get_chip(desc);
++	struct s5l8930_gpio *g = irq_desc_get_handler_data(desc);
++	int group;
++	unsigned long pin;
++
++	chained_irq_enter(chip, desc);
++	dev_info_ratelimited(g->chip.parent, "GPIOIC parent IRQ %d entered\n",
++			     irq_desc_get_irq(desc));
++
++	for (group = 0; group < GPIO_NUM_GROUPS; group++) {
++		unsigned long group_stat;
++		group_stat = readl_relaxed(g->base + REG_GPIOIC_INTSTS(group * 32));
++		if (!group_stat)
++			continue;
++
++		if (group == 0) {
++			unsigned long btns = group_stat & 0x1f;
++			unsigned long btn;
++
++			for_each_set_bit(btn, &btns, 5)
++				s5l8930_gpio_log_button(g, btn);
++		}
++
++		dev_info_ratelimited(g->chip.parent,
++				     "GPIOIC IRQ %d group %d pending 0x%08lx\n",
++				     irq_desc_get_irq(desc), group, group_stat);
++
++		for_each_set_bit(pin, &group_stat, 32)
++			generic_handle_domain_irq(g->chip.irq.domain,
++						  group * 32 + pin);
++
++		writel_relaxed(group_stat, g->base + REG_GPIOIC_INTSTS(group * 32));
++	}
++
++	chained_irq_exit(chip, desc);
++}
++
++/* ---- probe & register ---- */
++
++static int s5l8930_gpio_probe(struct platform_device *pdev)
++{
++	struct s5l8930_gpio *g;
++	struct resource *res;
++	struct gpio_irq_chip *girq;
++	u32 npins;
++	int ret;
++
++	g = devm_kzalloc(&pdev->dev, sizeof(*g), GFP_KERNEL);
++	if (!g)
++		return -ENOMEM;
++
++	platform_set_drvdata(pdev, g);
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	g->base = devm_ioremap_resource(&pdev->dev, res);
++	if (IS_ERR(g->base))
++		return PTR_ERR(g->base);
++
++	if (of_property_read_u32(pdev->dev.of_node, "apple,npins", &npins))
++		npins = 224;
++
++	/* Enable pull-ups requested by the board (K48 button pins GPIO0..4). */
++	for (int i = 0;
++	     i < of_property_count_u32_elems(pdev->dev.of_node,
++					     "apple,pullup-pins"); i++) {
++		u32 pin;
++
++		if (!of_property_read_u32_index(pdev->dev.of_node,
++						"apple,pullup-pins", i, &pin) &&
++		    pin < npins) {
++			s5l8930_gpio_set_pull(g, pin, REG_GPIO_PULL_UP);
++			dev_info(&pdev->dev,
++				 "GPIO%u pull-up enabled (level=%u)\n", pin,
++				 (u32)(readl_relaxed(g->base + REG_GPIO(pin)) &
++				       REG_GPIO_DATA));
++		}
++	}
++
++	g->chip = s5l8930_gpio_chip;
++	g->chip.ngpio = npins;
++	g->chip.parent = &pdev->dev;
++
++	girq = &g->chip.irq;
++	gpio_irq_chip_set_chip(girq, &s5l8930_gpio_irqchip);
++	girq->parent_handler = s5l8930_gpio_irq_handler;
++	girq->num_parents = 1;
++	girq->parents = devm_kcalloc(&pdev->dev, 1, sizeof(*girq->parents),
++				     GFP_KERNEL);
++	if (!girq->parents)
++		return -ENOMEM;
++
++	/* Get parent IRQ from DT (GPIO block's interrupt to VIC3) */
++	g->parent_irq = of_irq_get(pdev->dev.of_node, 0);
++	if (g->parent_irq < 0)
++		return g->parent_irq;
++	*girq->parents = g->parent_irq;
++	girq->parent_handler_data = g;
++	girq->default_type = IRQ_TYPE_NONE;
++	girq->handler = handle_edge_irq;
++
++	ret = devm_gpiochip_add_data(&pdev->dev, &g->chip, g);
++	if (ret)
++		return ret;
++
++	dev_info(&pdev->dev,
++		 "S5L8930 GPIO + IRQ registered (%u pins, parent IRQ %d)\n",
++		 npins, g->parent_irq);
++	return 0;
++}
++
++static const struct of_device_id s5l8930_gpio_of_match[] = {
++	{ .compatible = "apple,s5l8930-gpio", },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, s5l8930_gpio_of_match);
++
++static struct platform_driver s5l8930_gpio_driver = {
++	.driver = {
++		.name = "s5l8930-gpio",
++		.of_match_table = s5l8930_gpio_of_match,
++	},
++	.probe = s5l8930_gpio_probe,
++};
++module_platform_driver(s5l8930_gpio_driver);
++
++MODULE_DESCRIPTION("Apple S5L8930 GPIO + GPIOIC interrupt controller");
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/phy/samsung/phy-s5l8702-usb2.c b/drivers/phy/samsung/phy-s5l8702-usb2.c
+index 699bfb7806e6399e22e55320ac2d294cd5526d60..b522a06f51c8db405949e0a630e063408981ebaa 100644
+--- a/drivers/phy/samsung/phy-s5l8702-usb2.c
++++ b/drivers/phy/samsung/phy-s5l8702-usb2.c
+@@ -4,115 +4,606 @@
+ #include <linux/platform_device.h>
+ #include <linux/phy/phy.h>
+ #include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/sprintf.h>
++#include <linux/workqueue.h>
+ 
+ struct s5l8702_usbphy {
+-    struct device *dev;
+-    struct phy *phy;
+-    void __iomem *base;
++	struct device *dev;
++	struct phy *phy;
++	void __iomem *base;
++	enum phy_mode mode;
++	u32 ref_clock_sel;
++	struct delayed_work diag_work;
++	struct delayed_work live_work;
++	void __iomem *live_gpio;
++	void __iomem *live_dwc;
++	void __iomem *live_phy;
++	u32 live_prev_hprt0, live_prev_gint, live_prev_gotgint, live_prev_gotgctl;
++	u32 live_prev_g158, live_prev_g159;
++	u32 live_prev_phy00, live_prev_phy04, live_prev_phy1c;
++	u32 live_prev_phy44, live_prev_phy60, live_prev_phy64;
++	bool live_first;
++	bool live_stop;
+ };
+ 
+-#define S5L8702_OTGPHY_PWR 0x00
+-#define S5L8702_OTGPHY_CON 0x44
+-#define S5L8702_OTGPHY_RSTCON 0x08
+-#define S5L8702_OTGPHY_UNKCON 0x1C
++#define S5L8702_OTGPHY_PWR	0x00
++#define S5L8702_OTGPHY_CLK	0x04
++#define S5L8702_OTGPHY_RSTCON	0x08
++#define S5L8702_OTGPHY_UNKCON	0x1C
++#define S5L8702_OTGPHY_CON	0x44
++#define S5L8702_OTGPHY_UNK3	0x48
++#define S5L8702_OTGPHY_UNK4	0x60
++#define S5L8702_OTGPHY_UNK5	0x64
++
++/* Read-only diagnostic addresses (debug build only). */
++#define S5L8930_GPIO_BASE_PA	0xBFA00000
++#define S5L8930_DWC2_BASE_PA	0x86100000
++#define S5L8702_PHY_BASE_PA	0x86000000
++
++#define S5L8930_DWC2_GOTGCTL	0x000
++#define S5L8930_DWC2_GOTGINT	0x004
++#define S5L8930_DWC2_GINTSTS	0x014
++#define S5L8930_DWC2_HPRT0	0x440
++
++/* Relevant DWC2 status/event bits for the live read-only monitor. */
++#define USB_LIVE_GINT_MASK	(BIT(0) | BIT(2) | BIT(12) | BIT(13) | \
++				 BIT(22) | BIT(23) | BIT(24) | BIT(28) | \
++				 BIT(29) | BIT(30) | BIT(31))
++#define USB_LIVE_GOTGINT_MASK	(BIT(2) | BIT(8) | BIT(9) | BIT(17) | \
++				 BIT(18) | BIT(19))
++
++#define USB_DIAG_GPIO_A		158
++#define USB_DIAG_GPIO_B		159
++
++static void s5l8702_usbphy_dump(struct s5l8702_usbphy *p, const char *tag)
++{
++	pr_info("s5l8702-usbphy[%s]: 00=%08x 04=%08x 08=%08x 1c=%08x 44=%08x 48=%08x 60=%08x 64=%08x\n",
++		tag,
++		readl_relaxed(p->base + S5L8702_OTGPHY_PWR),
++		readl_relaxed(p->base + S5L8702_OTGPHY_CLK),
++		readl_relaxed(p->base + S5L8702_OTGPHY_RSTCON),
++		readl_relaxed(p->base + S5L8702_OTGPHY_UNKCON),
++		readl_relaxed(p->base + S5L8702_OTGPHY_CON),
++		readl_relaxed(p->base + S5L8702_OTGPHY_UNK3),
++		readl_relaxed(p->base + S5L8702_OTGPHY_UNK4),
++		readl_relaxed(p->base + S5L8702_OTGPHY_UNK5));
++}
++
++/*
++ * PHY setup step marker: logs progress without artificial delay.
++ * The existing udelay() and mdelay() calls inside each step are unchanged.
++ */
++static void s5l8702_usbphy_step(struct s5l8702_usbphy *p, const char *tag)
++{
++	s5l8702_usbphy_dump(p, tag);
++	pr_info("=== USB-INIT: %s done ===\n", tag);
++}
++
++/*
++ * Debug build only, strictly read-only: delayed snapshot of the USB mux GPIOs,
++ * DWC2 host/OTG registers and PHY registers, printed to the framebuffer
++ * console with pauses so each line can be photographed.
++ */
++static const char *s5l8702_usbdiag_mux_path(u32 sel, u32 oe_l)
++{
++	if (oe_l)
++		return "DISCONNECTED(OE_L=1)";
++	return sel ? "LANDSCAPE_DOCK(SEL=1)" : "PORTRAIT_DOCK/CCK(SEL=0)";
++}
++
++static const char *s5l8702_usbdiag_speed(u32 hprt0)
++{
++	if (!(hprt0 & BIT(0)))
++		return "n/a(no-device)";
++	switch ((hprt0 >> 17) & 0x3) {
++	case 0: return "480Mbps-high";
++	case 1: return "12Mbps-full";
++	case 2: return "1.5Mbps-low";
++	default: return "reserved";
++	}
++}
++
++static void s5l8702_usbdiag_pin_desc(u32 raw, char *buf, size_t n)
++{
++	unsigned int mode = (raw >> 1) & 0x7;
++	unsigned int alt = (raw >> 4) & 0x7;
++
++	snprintf(buf, n, "%s level=%u mode=%u alt=%u in_en=%u",
++		 mode == 1 ? "OUTPUT" : "INPUT", raw & 1, mode, alt,
++		 (raw >> 9) & 1);
++}
++
++static void s5l8702_usblive_print(struct s5l8702_usbphy *p, u32 hprt0,
++				  u32 gint, u32 gotgint, u32 gotgctl,
++				  u32 g158, u32 g159)
++{
++	pr_debug("USB-LIVE HPRT0=0x%08x [CONNSTS=%u CONNDET=%u ENA=%u ENACHG=%u PWR=%u RST=%u SUSP=%u OC=%u OCCHG=%u LNSTS=%u SPD=%s]\n",
++		 hprt0, !!(hprt0 & BIT(0)), !!(hprt0 & BIT(1)),
++		 !!(hprt0 & BIT(2)), !!(hprt0 & BIT(3)),
++		 !!(hprt0 & BIT(12)), !!(hprt0 & BIT(8)),
++		 !!(hprt0 & BIT(7)), !!(hprt0 & BIT(4)),
++		 !!(hprt0 & BIT(5)), (hprt0 >> 10) & 3,
++		 s5l8702_usbdiag_speed(hprt0));
++	pr_debug("USB-LIVE irq: GINTSTS=0x%08x [PRTINT=%u DISCONN=%u ENUMDONE=%u USBRST=%u RESETDET=%u CONIDCHG=%u] GOTGINT=0x%08x GOTGCTL=0x%08x | GPIO158=0x%08x GPIO159=0x%08x\n",
++		 gint, !!(gint & BIT(24)), !!(gint & BIT(29)),
++		 !!(gint & BIT(13)), !!(gint & BIT(12)),
++		 !!(gint & BIT(23)), !!(gint & BIT(28)),
++		 gotgint, gotgctl, g158, g159);
++	if (p->live_first)
++		pr_debug("USB-LIVE monitor: read-only, samples every ~20 ms, prints again only when USB state changes (no END line)\n");
++}
++
++/* Continuously (read-only) poll DWC2/PHY/GPIO and print every state change. */
++static void s5l8702_usblive_work(struct work_struct *work)
++{
++	struct s5l8702_usbphy *p = container_of(work, struct s5l8702_usbphy,
++						 live_work.work);
++	void __iomem *gpio, *dwc, *phy;
++	u32 hprt0, gint, gotgint, gotgctl, g158, g159;
++	u32 phy00, phy04, phy1c, phy44, phy60, phy64;
++	bool state_changed, gpio_changed, phy_changed;
++
++	if (p->live_stop)
++		return;
++
++	if (!p->live_dwc) {
++		gpio = ioremap(S5L8930_GPIO_BASE_PA, 0x1000);
++		dwc = ioremap(S5L8930_DWC2_BASE_PA, 0x1000);
++		phy = ioremap(S5L8702_PHY_BASE_PA, 0x100);
++		if (!gpio || !dwc || !phy) {
++			pr_debug("USB-LIVE: ioremap failed gpio=%p dwc=%p phy=%p\n",
++				 gpio, dwc, phy);
++			if (gpio)
++				iounmap(gpio);
++			if (dwc)
++				iounmap(dwc);
++			if (phy)
++				iounmap(phy);
++			return;
++		}
++		p->live_gpio = gpio;
++		p->live_dwc = dwc;
++		p->live_phy = phy;
++		p->live_first = true;
++		pr_debug("USB-LIVE: continuous change monitor started (read-only)\n");
++	}
++
++	hprt0 = readl_relaxed(p->live_dwc + S5L8930_DWC2_HPRT0);
++	gint = readl_relaxed(p->live_dwc + S5L8930_DWC2_GINTSTS) &
++	       USB_LIVE_GINT_MASK;
++	gotgint = readl_relaxed(p->live_dwc + S5L8930_DWC2_GOTGINT) &
++		  USB_LIVE_GOTGINT_MASK;
++	gotgctl = readl_relaxed(p->live_dwc + S5L8930_DWC2_GOTGCTL);
++	g158 = readl_relaxed(p->live_gpio + 4 * USB_DIAG_GPIO_A);
++	g159 = readl_relaxed(p->live_gpio + 4 * USB_DIAG_GPIO_B);
++	phy00 = readl_relaxed(p->live_phy + 0x00);
++	phy04 = readl_relaxed(p->live_phy + 0x04);
++	phy1c = readl_relaxed(p->live_phy + 0x1c);
++	phy44 = readl_relaxed(p->live_phy + 0x44);
++	phy60 = readl_relaxed(p->live_phy + 0x60);
++	phy64 = readl_relaxed(p->live_phy + 0x64);
++
++	state_changed = p->live_first ||
++			hprt0 != p->live_prev_hprt0 ||
++			gint != p->live_prev_gint ||
++			gotgint != p->live_prev_gotgint ||
++			gotgctl != p->live_prev_gotgctl;
++	gpio_changed = p->live_first ||
++		       g158 != p->live_prev_g158 ||
++		       g159 != p->live_prev_g159;
++	phy_changed = p->live_first ||
++		      phy00 != p->live_prev_phy00 ||
++		      phy04 != p->live_prev_phy04 ||
++		      phy1c != p->live_prev_phy1c ||
++		      phy44 != p->live_prev_phy44 ||
++		      phy60 != p->live_prev_phy60 ||
++		      phy64 != p->live_prev_phy64;
++
++	if (state_changed || gpio_changed) {
++		s5l8702_usblive_print(p, hprt0, gint, gotgint, gotgctl,
++				      g158, g159);
++		p->live_prev_hprt0 = hprt0;
++		p->live_prev_gint = gint;
++		p->live_prev_gotgint = gotgint;
++		p->live_prev_gotgctl = gotgctl;
++		p->live_prev_g158 = g158;
++		p->live_prev_g159 = g159;
++	}
++	if (phy_changed) {
++		pr_debug("USB-LIVE phy: 00=%08x 04=%08x 1c=%08x 44=%08x 60=%08x 64=%08x\n",
++			 phy00, phy04, phy1c, phy44, phy60, phy64);
++		p->live_prev_phy00 = phy00;
++		p->live_prev_phy04 = phy04;
++		p->live_prev_phy1c = phy1c;
++		p->live_prev_phy44 = phy44;
++		p->live_prev_phy60 = phy60;
++		p->live_prev_phy64 = phy64;
++	}
++	p->live_first = false;
++
++	/* One-shot snapshot build: USB-LIVE polling is disabled. */
++}
++
++static void s5l8702_usbdiag_work(struct work_struct *work)
++{
++	struct s5l8702_usbphy *p = container_of(work, struct s5l8702_usbphy,
++						 diag_work.work);
++	void __iomem *gpio, *dwc, *phy;
++	u32 hprt0, gotg, gusb, gahb, gint, ghwcfg2;
++	u32 g158, g159;
++	u32 prev_hprt0 = 0, prev_gotg = 0, prev_g158 = 0, prev_g159 = 0;
++	u32 phy00, phy04, phy08, phy1c, phy44, phy60, phy64;
++	char d158[64], d159[64];
++	const char *path_a, *path_b;
++	bool first = true;
++	int i;
++
++	gpio = ioremap(S5L8930_GPIO_BASE_PA, 0x1000);
++	dwc = ioremap(S5L8930_DWC2_BASE_PA, 0x1000);
++	phy = ioremap(S5L8702_PHY_BASE_PA, 0x100);
++	if (!gpio || !dwc || !phy) {
++		pr_info("USB-DIAG: ioremap failed gpio=%p dwc=%p phy=%p\n",
++			gpio, dwc, phy);
++		if (gpio)
++			iounmap(gpio);
++		if (dwc)
++			iounmap(dwc);
++		if (phy)
++			iounmap(phy);
++		return;
++	}
++
++	pr_info("USB-DIAG monitor: read-only sampling for ~10s, printing only changes\n");
++	for (i = 0; i < 25; i++) {
++		hprt0 = readl_relaxed(dwc + 0x440);
++		gotg = readl_relaxed(dwc + 0x000);
++		g158 = readl_relaxed(gpio + 4 * USB_DIAG_GPIO_A);
++		g159 = readl_relaxed(gpio + 4 * USB_DIAG_GPIO_B);
++		if (first || hprt0 != prev_hprt0 || gotg != prev_gotg ||
++		    g158 != prev_g158 || g159 != prev_g159) {
++			pr_info("USB-DIAG sample %d: HPRT0=0x%08x CONNSTS=%u PWR=%u ENA=%u | GOTGCTL=0x%08x | GPIO158=0x%08x GPIO159=0x%08x\n",
++				i, hprt0, !!(hprt0 & BIT(0)),
++				!!(hprt0 & BIT(12)), !!(hprt0 & BIT(2)),
++				gotg, g158, g159);
++			prev_hprt0 = hprt0;
++			prev_gotg = gotg;
++			prev_g158 = g158;
++			prev_g159 = g159;
++			first = false;
++			msleep(700);
++		}
++		msleep(400);
++	}
++
++	hprt0 = readl_relaxed(dwc + 0x440);
++	gotg = readl_relaxed(dwc + 0x000);
++	gusb = readl_relaxed(dwc + 0x00c);
++	gahb = readl_relaxed(dwc + 0x008);
++	gint = readl_relaxed(dwc + 0x014);
++	ghwcfg2 = readl_relaxed(dwc + 0x048);
++	g158 = readl_relaxed(gpio + 4 * USB_DIAG_GPIO_A);
++	g159 = readl_relaxed(gpio + 4 * USB_DIAG_GPIO_B);
++	phy00 = readl_relaxed(phy + 0x00);
++	phy04 = readl_relaxed(phy + 0x04);
++	phy08 = readl_relaxed(phy + 0x08);
++	phy1c = readl_relaxed(phy + 0x1c);
++	phy44 = readl_relaxed(phy + 0x44);
++	phy60 = readl_relaxed(phy + 0x60);
++	phy64 = readl_relaxed(phy + 0x64);
++
++	s5l8702_usbdiag_pin_desc(g158, d158, sizeof(d158));
++	s5l8702_usbdiag_pin_desc(g159, d159, sizeof(d159));
++	path_a = s5l8702_usbdiag_mux_path(g158 & 1, g159 & 1);
++	path_b = s5l8702_usbdiag_mux_path(g159 & 1, g158 & 1);
++
++	pr_info("==== USB-DIAG SUMMARY (read-only snapshot, photo from here) ====\n");
++	msleep(700);
++	pr_info("USB-DIAG mux pins: GPIO158 raw=0x%08x [%s]  GPIO159 raw=0x%08x [%s]\n",
++		g158, d158, g159, d159);
++	msleep(900);
++	pr_info("USB-DIAG mux rule: SEL=0 & OE_L=0 -> PORTRAIT dock/CCK; SEL=1 & OE_L=0 -> LANDSCAPE dock; OE_L=1 -> DISCONNECTED\n");
++	msleep(900);
++	pr_info("USB-DIAG mux candidates: if GPIO158=SEL,GPIO159=OE_L -> %s ; if GPIO158=OE_L,GPIO159=SEL -> %s\n",
++		path_a, path_b);
++	msleep(900);
++	pr_info("USB-DIAG HPRT0=0x%08x: CONNSTS=%u (1=device seen on D+/D-), PWR=%u (VBUS on), ENA=%u, CONNDET=%u, OVRCURRACT=%u, SPD=%s\n",
++		hprt0, !!(hprt0 & BIT(0)), !!(hprt0 & BIT(12)),
++		!!(hprt0 & BIT(2)), !!(hprt0 & BIT(1)), !!(hprt0 & BIT(4)),
++		s5l8702_usbdiag_speed(hprt0));
++	msleep(900);
++	pr_info("USB-DIAG OTG: GOTGCTL=0x%08x [CONID_B=%u CURMODE_HOST=%u ASESVLD=%u BSESVLD=%u VBVALOVAL=%u] GUSBCFG=0x%08x [FORCEHOST=%u FORCEDEV=%u]\n",
++		gotg, (gotg >> 16) & 1, (gotg >> 21) & 1,
++		(gotg >> 18) & 1, (gotg >> 19) & 1, (gotg >> 3) & 1,
++		gusb, (gusb >> 29) & 1, (gusb >> 30) & 1);
++	msleep(900);
++	pr_info("USB-DIAG core: GAHBCFG=0x%08x [GLBL_INTR_EN=%u DMA_EN=%u] GINTSTS=0x%08x [CURMODE_HOST=%u PRTINT=%u DISCONNINT=%u CONIDCHG=%u ENUMDONE=%u USBRST=%u]\n",
++		gahb, gahb & 1, (gahb >> 5) & 1, gint,
++		gint & 1, (gint >> 24) & 1, (gint >> 29) & 1,
++		(gint >> 28) & 1, (gint >> 13) & 1, (gint >> 12) & 1);
++	msleep(900);
++	pr_info("USB-DIAG PHY@0x86000000: 00(PWR)=0x%08x 04(CLK)=0x%08x 08(RST)=0x%08x 1c(UNKCON)=0x%08x 44(CON)=0x%08x 60(UNK4)=0x%08x 64(UNK5)=0x%08x\n",
++		phy00, phy04, phy08, phy1c, phy44, phy60, phy64);
++	msleep(900);
++	pr_info("USB-DIAG misc: GHWCFG2=0x%08x (op_mode bits0-2=%u: 5=host-only-capable,6=host-only)\n",
++		ghwcfg2, ghwcfg2 & 0x7);
++	msleep(900);
++	if (hprt0 & BIT(0)) {
++		if (hprt0 & BIT(2))
++			pr_info("USB-DIAG verdict: DEVICE SEEN AND PORT ENABLED (CONNSTS=1, ENA=1) -> host data path works; usb-watch should log VID/PID/type/speed\n");
++		else
++			pr_info("USB-DIAG verdict: DEVICE SEEN but PORT NOT ENABLED (CONNSTS=1, ENA=0) -> reset/enumeration not completing\n");
++	} else {
++		pr_info("USB-DIAG verdict: NO DEVICE ON D+/D- (CONNSTS=0). If mux candidate is DISCONNECTED, OE_L=1 is the blocker; if PORTRAIT/CCK is selected, check CCK VBUS ~5V and D+/D-\n");
++	}
++	msleep(900);
++	iounmap(gpio);
++	iounmap(dwc);
++	iounmap(phy);
++}
++
++static void s5l8702_usbphy_reset(struct s5l8702_usbphy *p)
++{
++	writel_relaxed(1, p->base + S5L8702_OTGPHY_RSTCON);
++	udelay(20);
++	writel_relaxed(0, p->base + S5L8702_OTGPHY_RSTCON);
++	udelay(1000);
++}
++
++/* Matches AppleS5L8930XUSBPhy::enableHostMode() from iOS 3.2.2. */
++static void s5l8702_usbphy_enable_host(struct s5l8702_usbphy *p)
++{
++	u32 v;
++
++	pr_info("=== USB-INIT: enable host mode (UNKCON &= ~0x2) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNKCON);
++	writel_relaxed(v & ~0x2, p->base + S5L8702_OTGPHY_UNKCON);
++	s5l8702_usbphy_step(p, "host-unkcon");
++
++	pr_info("=== USB-INIT: enable host mode (PWR |= 0x8) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_PWR);
++	writel_relaxed(v | 0x8, p->base + S5L8702_OTGPHY_PWR);
++	s5l8702_usbphy_step(p, "host-pwr");
++
++	pr_info("=== USB-INIT: enable host mode (UNK4 |= 0x1e0) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNK4);
++	writel_relaxed(v | 0x1e0, p->base + S5L8702_OTGPHY_UNK4);
++	s5l8702_usbphy_step(p, "host-unk4");
++
++	pr_info("=== USB-INIT: enable host mode (UNK5 |= 0x2) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNK5);
++	writel_relaxed(v | 0x2, p->base + S5L8702_OTGPHY_UNK5);
++	s5l8702_usbphy_step(p, "host-unk5");
++
++	pr_info("=== USB-INIT: enable host mode (PHY reset) ===\n");
++	s5l8702_usbphy_reset(p);
++	s5l8702_usbphy_step(p, "host-reset");
++
++	/* One-shot snapshot build: delayed diag/live console monitors disabled. */
++}
++
++/* Matches AppleS5L8930XUSBPhy::enableDeviceMode(false) from iOS 3.2.2. */
++static void s5l8702_usbphy_enable_device(struct s5l8702_usbphy *p)
++{
++	u32 v;
++
++	pr_info("=== USB-INIT: enable device mode (clear UNK4 0x1e0) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNK4);
++	writel_relaxed(v & ~0x1e0, p->base + S5L8702_OTGPHY_UNK4);
++	s5l8702_usbphy_step(p, "dev-unk4");
++
++	pr_info("=== USB-INIT: enable device mode (clear UNK5 0x2) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNK5);
++	writel_relaxed(v & ~0x2, p->base + S5L8702_OTGPHY_UNK5);
++	s5l8702_usbphy_step(p, "dev-unk5");
++
++	pr_info("=== USB-INIT: enable device mode (clear PWR 0x8) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_PWR);
++	writel_relaxed(v & ~0x8, p->base + S5L8702_OTGPHY_PWR);
++	s5l8702_usbphy_step(p, "dev-pwr");
++
++	pr_info("=== USB-INIT: enable device mode (PHY reset) ===\n");
++	s5l8702_usbphy_reset(p);
++	s5l8702_usbphy_step(p, "dev-reset");
++
++	pr_info("=== USB-INIT: enable device mode (UNKCON &= ~0x2) ===\n");
++	v = readl_relaxed(p->base + S5L8702_OTGPHY_UNKCON);
++	writel_relaxed(v & ~0x2, p->base + S5L8702_OTGPHY_UNKCON);
++	s5l8702_usbphy_step(p, "dev-unkcon");
++}
+ 
+ static int s5l8702_usbphy_phy_init(struct phy *phy)
+ {
+-    printk("%s...\n", __func__);
+-    return 0;
++	struct s5l8702_usbphy *usbphy = phy_get_drvdata(phy);
++	pr_info("%s...\n", __func__);
++	s5l8702_usbphy_dump(usbphy, "init");
++	pr_info("=== USB-INIT: phy_init done ===\n");
++	return 0;
+ }
+ 
+ static int s5l8702_usbphy_phy_exit(struct phy *phy)
+ {
+-    printk("%s...\n", __func__);
+-    return 0;
++	struct s5l8702_usbphy *usbphy = phy_get_drvdata(phy);
++	pr_info("%s...\n", __func__);
++	s5l8702_usbphy_dump(usbphy, "exit");
++	return 0;
+ }
+ 
+ static int s5l8702_usbphy_phy_power_on(struct phy *phy)
+ {
+-    /* Adjusted for S5L8930. Based on the iDroid/openiBoot code. */
+ 	struct s5l8702_usbphy *usbphy = phy_get_drvdata(phy);
+ 	u32 pwr;
+-    printk("%s...\n", __func__);
+-	pwr = readl(usbphy->base);
+-	pwr &= ~0x19;
+-	writel_relaxed(pwr, usbphy->base + S5L8702_OTGPHY_PWR);
+-    mdelay(10);
+-	writel_relaxed(6, usbphy->base + S5L8702_OTGPHY_UNKCON);
+-	writel_relaxed(1843, usbphy->base + S5L8702_OTGPHY_CON);
+-    mdelay(10);
++
++	pr_info("%s...\n", __func__);
++	s5l8702_usbphy_dump(usbphy, "pre-on");
++	pr_info("=== USB-INIT: power_on pre-state ===\n");
++
++	pr_info("=== USB-INIT: power_on step 1/5: select ref clock ===\n");
++	pwr = readl_relaxed(usbphy->base + S5L8702_OTGPHY_PWR);
++	pr_info("=== USB-INIT: PWR pre=0x%08x [ref-clock-sel bits[2:1]=%u] -> %u (DT ref-clock-sel=%u) ===\n",
++		pwr, (pwr >> 1) & 0x3, usbphy->ref_clock_sel << 1,
++		usbphy->ref_clock_sel);
++	/*
++	 * AppleS5L8930XUSBPhy::powerUp() writes ref-clock-sel << 1 here.
++	 * Keep PWR bit 3 (host mode) if power_on is ever re-entered while
++	 * the PHY is already in host mode; initial probe power_on runs
++	 * before phy_set_mode(HOST), which sets bit 3 afterwards.
++	 */
++	writel_relaxed((usbphy->ref_clock_sel << 1) |
++		       ((usbphy->mode == PHY_MODE_USB_HOST) ? (pwr & 0x8) : 0),
++		       usbphy->base + S5L8702_OTGPHY_PWR);
++	s5l8702_usbphy_step(usbphy, "on-pwr");
++
++	/* 24 MHz PHY clock, as openiboot does on A4. */
++	pr_info("=== USB-INIT: power_on step 2/5: select 24MHz PHY clock ===\n");
++	pwr = readl_relaxed(usbphy->base + S5L8702_OTGPHY_CLK);
++	writel_relaxed((pwr & ~0x3) | 0x1, usbphy->base + S5L8702_OTGPHY_CLK);
++	/*
++	 * PHY+0x48 bits[2:1] are the DMON charger-detect mode, not
++	 * ref-clock-sel: AppleS5L8930XUSBPhy only rewrites them in its DMON
++	 * handler ((v & ~6) | mode<<1) and leaves them untouched across
++	 * normal host/device enable.  Log the bootloader value read-only.
++	 */
++	pwr = readl_relaxed(usbphy->base + S5L8702_OTGPHY_UNK3);
++	pr_info("=== USB-INIT: PHY+0x48 pre=0x%08x [DMON bits[2:1]=%u] left unchanged (iOS host enable does not touch it) ===\n",
++		pwr, (pwr >> 1) & 0x3);
++	s5l8702_usbphy_step(usbphy, "on-clk");
++
++	pr_info("=== USB-INIT: power_on step 3/5: iOS host path (no UNKCON=6/CON=1843 writes) ===\n");
++	mdelay(10);
++	/*
++	 * AppleS5L8930XUSBPhy::powerUp() does not write UNKCON (0x1c) or
++	 * CON (0x44); host mode only clears UNKCON bit 1.  Keep the step's
++	 * 1 s diagnostic pacing without touching those registers.
++	 */
++	s5l8702_usbphy_step(usbphy, "on-phyvals");
++
++	pr_info("=== USB-INIT: power_on step 4/5: PHY reset pulse ===\n");
++	mdelay(10);
+ 	writel_relaxed(1, usbphy->base + S5L8702_OTGPHY_RSTCON);
+-    mdelay(10);
++	mdelay(10);
+ 	writel_relaxed(0, usbphy->base + S5L8702_OTGPHY_RSTCON);
+-    mdelay(400);
++	mdelay(400);
++	s5l8702_usbphy_step(usbphy, "on-reset");
+ 
+-    return 0;
++	pr_info("=== USB-INIT: power_on step 5/5: mode=%d ===\n", usbphy->mode);
++	if (usbphy->mode == PHY_MODE_USB_HOST)
++		s5l8702_usbphy_enable_host(usbphy);
++
++	s5l8702_usbphy_dump(usbphy, "power_on");
++	pr_info("=== USB-INIT: power_on done ===\n");
++	return 0;
+ }
+ 
+ static int s5l8702_usbphy_phy_power_off(struct phy *phy)
+ {
+ 	struct s5l8702_usbphy *usbphy = phy_get_drvdata(phy);
+-    printk("%s...\n", __func__);
++	pr_info("%s...\n", __func__);
+ 
+-    writel_relaxed(0xff, usbphy->base + S5L8702_OTGPHY_PWR);
+-    mdelay(10);
+-    writel_relaxed(0xff, usbphy->base + S5L8702_OTGPHY_RSTCON);
+-    mdelay(10);
+-    writel_relaxed(4, usbphy->base + S5L8702_OTGPHY_UNKCON);
+-    return 0;
++	s5l8702_usbphy_dump(usbphy, "pre-off");
++	writel_relaxed(0xff, usbphy->base + S5L8702_OTGPHY_PWR);
++	mdelay(10);
++	writel_relaxed(0xff, usbphy->base + S5L8702_OTGPHY_RSTCON);
++	mdelay(10);
++	writel_relaxed(4, usbphy->base + S5L8702_OTGPHY_UNKCON);
++	return 0;
+ }
+ 
++static int s5l8702_usbphy_set_mode(struct phy *phy, enum phy_mode mode,
++				   int submode)
++{
++	struct s5l8702_usbphy *usbphy = phy_get_drvdata(phy);
++
++	pr_info("%s: mode=%d submode=%d (current=%d)\n", __func__, mode,
++		submode, usbphy->mode);
++	pr_info("=== USB-INIT: set_mode request ===\n");
++
++	if (mode == PHY_MODE_USB_HOST) {
++		if (usbphy->mode != PHY_MODE_USB_HOST) {
++			s5l8702_usbphy_enable_host(usbphy);
++			usbphy->mode = PHY_MODE_USB_HOST;
++		}
++	} else if (mode == PHY_MODE_USB_DEVICE) {
++		if (usbphy->mode != PHY_MODE_USB_DEVICE) {
++			s5l8702_usbphy_enable_device(usbphy);
++			usbphy->mode = PHY_MODE_USB_DEVICE;
++		}
++	} else {
++		return -EINVAL;
++	}
++
++	s5l8702_usbphy_dump(usbphy, "set_mode");
++	pr_info("=== USB-INIT: set_mode done ===\n");
++	return 0;
++}
+ 
+ static const struct phy_ops s5l8702_usbphy_phy_ops = {
+-    .init = s5l8702_usbphy_phy_init,
+-    .exit = s5l8702_usbphy_phy_exit,
+-    .power_on = s5l8702_usbphy_phy_power_on,
+-    .power_off = s5l8702_usbphy_phy_power_off,
+-    .owner = THIS_MODULE,
++	.init = s5l8702_usbphy_phy_init,
++	.exit = s5l8702_usbphy_phy_exit,
++	.power_on = s5l8702_usbphy_phy_power_on,
++	.power_off = s5l8702_usbphy_phy_power_off,
++	.set_mode = s5l8702_usbphy_set_mode,
++	.owner = THIS_MODULE,
+ };
+ 
+ static int s5l8702_usbphy_probe(struct platform_device *pdev)
+ {
+ 	struct s5l8702_usbphy *usbphy;
+-    struct phy_provider *phy_provider;
++	struct phy_provider *phy_provider;
+ 	struct device *dev = &pdev->dev;
+-    struct device_node *np = dev->of_node;
+-    int ret;
++	int ret;
+ 
+-    printk("%s...\n", __func__);
++	pr_info("%s...\n", __func__);
+ 
+-    usbphy = devm_kzalloc(dev, sizeof(*usbphy), GFP_KERNEL);
+-    if (!usbphy)
+-        return -ENOMEM;
+-    usbphy->dev = dev;
+-    dev_set_drvdata(dev, usbphy);
++	usbphy = devm_kzalloc(dev, sizeof(*usbphy), GFP_KERNEL);
++	if (!usbphy)
++		return -ENOMEM;
++	usbphy->dev = dev;
++	usbphy->mode = PHY_MODE_USB_DEVICE;
++	if (device_property_read_u32(dev, "ref-clock-sel",
++				     &usbphy->ref_clock_sel))
++		usbphy->ref_clock_sel = 0;
++	INIT_DELAYED_WORK(&usbphy->diag_work, s5l8702_usbdiag_work);
++	INIT_DELAYED_WORK(&usbphy->live_work, s5l8702_usblive_work);
++	dev_set_drvdata(dev, usbphy);
+ 
+-    usbphy->base = devm_platform_ioremap_resource(pdev, 0);
+-    if (IS_ERR(usbphy->base))
+-        return PTR_ERR(usbphy->base);
++	usbphy->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(usbphy->base))
++		return PTR_ERR(usbphy->base);
+ 
+-    usbphy->phy = devm_phy_create(dev, NULL, &s5l8702_usbphy_phy_ops);
+-    if (IS_ERR(usbphy->phy)) {
++	usbphy->phy = devm_phy_create(dev, NULL, &s5l8702_usbphy_phy_ops);
++	if (IS_ERR(usbphy->phy)) {
+ 		ret = PTR_ERR(usbphy->phy);
+ 		dev_err(dev, "failed to create phy: %d\n", ret);
+-        return ret;
+-    }
++		return ret;
++	}
+ 
+-    phy_set_drvdata(usbphy->phy, usbphy);
+-    phy_provider = devm_of_phy_provider_register(&pdev->dev,
+-                             of_phy_simple_xlate);
++	phy_set_drvdata(usbphy->phy, usbphy);
++	phy_provider = devm_of_phy_provider_register(&pdev->dev,
++						     of_phy_simple_xlate);
+ 
+-    return PTR_ERR_OR_ZERO(phy_provider);
++	return PTR_ERR_OR_ZERO(phy_provider);
+ }
+ 
+ static void s5l8702_usbphy_remove(struct platform_device *pdev)
+ {
+-    printk("%s...\n", __func__);
++	struct s5l8702_usbphy *usbphy = platform_get_drvdata(pdev);
++
++	usbphy->live_stop = true;
++	cancel_delayed_work_sync(&usbphy->diag_work);
++	cancel_delayed_work_sync(&usbphy->live_work);
++	if (usbphy->live_gpio)
++		iounmap(usbphy->live_gpio);
++	if (usbphy->live_dwc)
++		iounmap(usbphy->live_dwc);
++	if (usbphy->live_phy)
++		iounmap(usbphy->live_phy);
++	pr_info("%s...\n", __func__);
+ }
+ 
+ static const struct of_device_id s5l8702_usbphy_of_match[] = {
+-    { .compatible = "apple,s5l8702-otgphy", },
+-    { },
++	{ .compatible = "apple,s5l8702-otgphy", },
++	{ },
+ };
+ MODULE_DEVICE_TABLE(of, s5l8702_usbphy_of_match);
+ 
+@@ -122,7 +613,6 @@ static struct platform_driver s5l8702_usbphy_driver = {
+ 	.driver = {
+ 		.of_match_table = s5l8702_usbphy_of_match,
+ 		.name = "s5l8702-usbphy",
+-		//.pm = &stm32_usbphyc_pm_ops,
+ 	}
+ };
+ module_platform_driver(s5l8702_usbphy_driver);
+diff --git a/drivers/usb/dwc2/core.c b/drivers/usb/dwc2/core.c
+index c3d24312db0fec3766c3069afd393af64ea4047b..da5f23f7ad7ef50810a4834de181b2b061f9045c 100644
+--- a/drivers/usb/dwc2/core.c
++++ b/drivers/usb/dwc2/core.c
+@@ -599,6 +599,39 @@ void dwc2_force_dr_mode(struct dwc2_hsotg *hsotg)
+ 	}
+ }
+ 
++#if IS_ENABLED(CONFIG_USB_DWC2_HOST) || IS_ENABLED(CONFIG_USB_DWC2_DUAL_ROLE)
++/*
++ * iPad 1 (S5L8930) USB host quirk: the board has no real host-port
++ * overcurrent comparator and its VBUS sense is not usable as a session
++ * valid input.  Force the controller's VBUS-valid override and keep host
++ * mode forced while operating as host.
++ */
++void dwc2_ipad1_host_quirk_apply(struct dwc2_hsotg *hsotg)
++{
++	u32 gotgctl, gusbcfg;
++
++	if (!hsotg->params.ipad1_usb_host_quirk)
++		return;
++
++	gotgctl = dwc2_readl(hsotg, GOTGCTL);
++	gusbcfg = dwc2_readl(hsotg, GUSBCFG);
++	hsotg->ipad1_gotg_pre = gotgctl;
++	hsotg->ipad1_gusb_pre = gusbcfg;
++
++	gotgctl |= GOTGCTL_VBVALOEN | GOTGCTL_VBVALOVAL |
++		   GOTGCTL_AVALOEN | GOTGCTL_AVALOVAL;
++	dwc2_writel(hsotg, gotgctl, GOTGCTL);
++
++	gusbcfg |= GUSBCFG_FORCEHOSTMODE;
++	gusbcfg &= ~(GUSBCFG_FORCEDEVMODE | GUSBCFG_SRPCAP |
++		     GUSBCFG_HNPCAP);
++	dwc2_writel(hsotg, gusbcfg, GUSBCFG);
++
++	hsotg->ipad1_gotg_post = dwc2_readl(hsotg, GOTGCTL);
++	hsotg->ipad1_gusb_post = dwc2_readl(hsotg, GUSBCFG);
++}
++#endif
++
+ /*
+  * dwc2_enable_acg - enable active clock gating feature
+  */
+diff --git a/drivers/usb/dwc2/core.h b/drivers/usb/dwc2/core.h
+index 34127b890b2a7f87ede1676fe0e27e7ec4767848..cfbfa87b2b201fadb2ad3528dba7284459d1be88 100644
+--- a/drivers/usb/dwc2/core.h
++++ b/drivers/usb/dwc2/core.h
+@@ -475,6 +475,7 @@ struct dwc2_core_params {
+ 	bool activate_stm_fs_transceiver;
+ 	bool activate_stm_id_vb_detection;
+ 	bool activate_ingenic_overcurrent_detection;
++	bool ipad1_usb_host_quirk;
+ 	bool ipg_isoc_en;
+ 	u16 max_packet_count;
+ 	u32 max_transfer_size;
+@@ -1182,6 +1183,32 @@ struct dwc2_hsotg {
+ 
+ 	struct delayed_work start_work;
+ 	struct delayed_work reset_work;
++	struct delayed_work ipad1_disconnect_work;
++	bool ipad1_disconnect_pending;
++	u8 ipad1_disconnect_retries;
++
++	/* One-shot iPad 1 diagnostic snapshot state. */
++	struct delayed_work ipad1_summary_work;
++	struct delayed_work ipad1_probe_work;
++	bool ipad1_rst_snapshot_done;
++	bool ipad1_summary_printed;
++	unsigned long ipad1_oc_first_ms;
++	unsigned long ipad1_oc_last_ms;
++	u32 ipad1_oc_count;
++	u32 ipad1_oc_last_hprt0;
++	u32 ipad1_sessreq_count;
++	u32 ipad1_conndet_count;
++	u32 ipad1_gotg_pre, ipad1_gusb_pre;
++	u32 ipad1_gotg_post, ipad1_gusb_post;
++	u32 ipad1_rst_pre, ipad1_rst_t0, ipad1_rst_t2, ipad1_rst_t10;
++	u32 ipad1_rst_t30, ipad1_rst_t60, ipad1_rst_rel, ipad1_rst_post5;
++	u32 ipad1_core_gotg, ipad1_core_gotgint, ipad1_core_gusb;
++	u32 ipad1_core_ghwcfg2, ipad1_core_hcfg, ipad1_core_pcgctl;
++	u32 ipad1_core_gintsts, ipad1_core_gintmsk;
++	u32 ipad1_phy_00, ipad1_phy_04, ipad1_phy_08, ipad1_phy_1c;
++	u32 ipad1_phy_44, ipad1_phy_48, ipad1_phy_60, ipad1_phy_64;
++	u32 ipad1_gpio158, ipad1_gpio159;
++	u32 ipad1_usb_ctl;
+ 	struct work_struct phy_reset_work;
+ 	u8 otg_port;
+ 	u32 *frame_list;
+@@ -1503,6 +1530,10 @@ int dwc2_hcd_get_frame_number(struct dwc2_hsotg *hsotg);
+ int dwc2_hcd_get_future_frame_number(struct dwc2_hsotg *hsotg, int us);
+ void dwc2_hcd_connect(struct dwc2_hsotg *hsotg);
+ void dwc2_hcd_disconnect(struct dwc2_hsotg *hsotg, bool force);
++bool dwc2_ipad1_defer_disconnect(struct dwc2_hsotg *hsotg, u32 hprt0);
++void dwc2_ipad1_clear_spurious_conndet(struct dwc2_hsotg *hsotg);
++void dwc2_ipad1_host_quirk_apply(struct dwc2_hsotg *hsotg);
++void dwc2_ipad1_note_oc(struct dwc2_hsotg *hsotg, u32 hprt0);
+ void dwc2_hcd_start(struct dwc2_hsotg *hsotg);
+ int dwc2_core_init(struct dwc2_hsotg *hsotg, bool initial_setup);
+ int dwc2_port_suspend(struct dwc2_hsotg *hsotg, u16 windex);
+@@ -1530,6 +1561,11 @@ static inline int dwc2_hcd_get_future_frame_number(struct dwc2_hsotg *hsotg,
+ { return 0; }
+ static inline void dwc2_hcd_connect(struct dwc2_hsotg *hsotg) {}
+ static inline void dwc2_hcd_disconnect(struct dwc2_hsotg *hsotg, bool force) {}
++static inline bool dwc2_ipad1_defer_disconnect(struct dwc2_hsotg *hsotg, u32 hprt0)
++{ return false; }
++static inline void dwc2_ipad1_clear_spurious_conndet(struct dwc2_hsotg *hsotg) {}
++static inline void dwc2_ipad1_host_quirk_apply(struct dwc2_hsotg *hsotg) {}
++static inline void dwc2_ipad1_note_oc(struct dwc2_hsotg *hsotg, u32 hprt0) {}
+ static inline void dwc2_hcd_start(struct dwc2_hsotg *hsotg) {}
+ static inline void dwc2_hcd_remove(struct dwc2_hsotg *hsotg) {}
+ static inline int dwc2_core_init(struct dwc2_hsotg *hsotg, bool initial_setup)
+diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
+index 7d3e641806f82e2be06f218b9b8637ef10598746..f5f3311a97224f313a53c657ae8815b0af25ffff 100644
+--- a/drivers/usb/dwc2/core_intr.c
++++ b/drivers/usb/dwc2/core_intr.c
+@@ -327,6 +327,22 @@ static void dwc2_handle_session_req_intr(struct dwc2_hsotg *hsotg)
+ 		hprt0 = dwc2_read_hprt0(hsotg);
+ 		hprt0 |= HPRT0_PWR;
+ 		dwc2_writel(hsotg, hprt0, HPRT0);
++		/*
++		 * The transient iPad 1 OC glitch also raises SESSREQINT.
++		 * Re-asserting Pwr above can generate CONNDET, but the hub
++		 * was already told the port is connected.  Clear the stale
++		 * CONNDET and do not bounce port_connect_status_change.
++		 */
++		if (hsotg->params.ipad1_usb_host_quirk &&
++		    hsotg->flags.b.port_connect_status &&
++		    !(hprt0 & HPRT0_OVRCURRACT)) {
++			hsotg->ipad1_sessreq_count++;
++			dwc2_ipad1_clear_spurious_conndet(hsotg);
++			dev_dbg(hsotg->dev,
++				"ipad1-usb-host-quirk: session request while connected; suppressing duplicate connect HPRT0=0x%08x\n",
++				dwc2_readl(hsotg, HPRT0));
++			return;
++		}
+ 		/* Connect hcd after port power is set. */
+ 		dwc2_hcd_connect(hsotg);
+ 	}
+@@ -493,14 +509,36 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
+  */
+ static void dwc2_handle_disconnect_intr(struct dwc2_hsotg *hsotg)
+ {
++	u32 hprt0;
++
+ 	dwc2_writel(hsotg, GINTSTS_DISCONNINT, GINTSTS);
+ 
+ 	dev_dbg(hsotg->dev, "++Disconnect Detected Interrupt++ (%s) %s\n",
+ 		dwc2_is_host_mode(hsotg) ? "Host" : "Device",
+ 		dwc2_op_state_str(hsotg));
+ 
+-	if (hsotg->op_state == OTG_STATE_A_HOST)
++	if (hsotg->op_state == OTG_STATE_A_HOST) {
++		if (hsotg->params.ipad1_usb_host_quirk) {
++			hprt0 = dwc2_readl(hsotg, HPRT0);
++			/*
++			 * The iPad 1 VBUS protection path can raise a
++			 * transient OCCHG with OC=0 and clear PrtPwr in the
++			 * same pass as DISCONNINT.  Re-arm power and defer
++			 * teardown briefly instead of aborting enumeration.
++			 */
++			if ((hprt0 & HPRT0_OVRCURRCHG) &&
++			    !(hprt0 & HPRT0_OVRCURRACT) &&
++			    !(hprt0 & HPRT0_PWR)) {
++				if (dwc2_ipad1_defer_disconnect(hsotg, hprt0))
++					return;
++			}
++			if (hsotg->ipad1_disconnect_pending) {
++				hsotg->ipad1_disconnect_pending = false;
++				cancel_delayed_work(&hsotg->ipad1_disconnect_work);
++			}
++		}
+ 		dwc2_hcd_disconnect(hsotg, false);
++	}
+ }
+ 
+ /*
+diff --git a/drivers/usb/dwc2/drd.c b/drivers/usb/dwc2/drd.c
+index 1ad8fa3f862a151e0835f4b927fee277fb92c58d..6240ea977aaba3131461486d67c09cde6f82b6d1 100644
+--- a/drivers/usb/dwc2/drd.c
++++ b/drivers/usb/dwc2/drd.c
+@@ -35,8 +35,26 @@ static void dwc2_ovr_init(struct dwc2_hsotg *hsotg)
+ 
+ 	spin_unlock_irqrestore(&hsotg->lock, flags);
+ 
+-	dwc2_force_mode(hsotg, (hsotg->dr_mode == USB_DR_MODE_HOST) ||
+-				(hsotg->role_sw_default_mode == USB_DR_MODE_HOST));
++	{
++		bool host = (hsotg->dr_mode == USB_DR_MODE_HOST) ||
++			(hsotg->role_sw_default_mode == USB_DR_MODE_HOST);
++		/*
++		 * Probe has already powered the PHY on; set the PHY mode
++		 * first so PWR bit 3 (host) is applied after power_on()'s
++		 * ref-clock write, then force the core mode and apply the
++		 * iPad 1 host register quirk.
++		 */
++		if (hsotg->phy) {
++			int phy_ret = phy_set_mode(hsotg->phy,
++				host ? PHY_MODE_USB_HOST : PHY_MODE_USB_DEVICE);
++			if (phy_ret)
++				dev_warn(hsotg->dev,
++					 "failed to set default PHY mode: %d\n", phy_ret);
++		}
++		dwc2_force_mode(hsotg, host);
++		if (host)
++			dwc2_ipad1_host_quirk_apply(hsotg);
++	}
+ }
+ 
+ static int dwc2_ovr_avalid(struct dwc2_hsotg *hsotg, bool valid)
+@@ -156,9 +174,23 @@ static int dwc2_drd_role_sw_set(struct usb_role_switch *sw, enum usb_role role)
+ 
+ 	spin_unlock_irqrestore(&hsotg->lock, flags);
+ 
+-	if (!already && hsotg->dr_mode == USB_DR_MODE_OTG)
++	if (!already && hsotg->dr_mode == USB_DR_MODE_OTG) {
++		int phy_ret;
++		/* Set PHY mode before forcing the core mode. */
++		if (hsotg->phy) {
++			phy_ret = phy_set_mode(hsotg->phy,
++				role == USB_ROLE_HOST ? PHY_MODE_USB_HOST :
++				PHY_MODE_USB_DEVICE);
++			if (phy_ret)
++				dev_warn(hsotg->dev,
++					 "failed to set PHY mode: %d\n", phy_ret);
++		}
+ 		/* This will raise a Connector ID Status Change Interrupt */
+ 		dwc2_force_mode(hsotg, role == USB_ROLE_HOST);
++	}
++
++	if (role == USB_ROLE_HOST)
++		dwc2_ipad1_host_quirk_apply(hsotg);
+ 
+ 	if (!hsotg->ll_hw_enabled && hsotg->clk)
+ 		clk_disable_unprepare(hsotg->clk);
+@@ -236,7 +268,17 @@ void dwc2_drd_resume(struct dwc2_hsotg *hsotg)
+ 		else if (role == USB_ROLE_DEVICE)
+ 			dwc2_ovr_bvalid(hsotg, true);
+ 
++		if (hsotg->phy) {
++			int phy_ret = phy_set_mode(hsotg->phy,
++				role == USB_ROLE_HOST ? PHY_MODE_USB_HOST :
++				PHY_MODE_USB_DEVICE);
++			if (phy_ret)
++				dev_warn(hsotg->dev,
++					 "failed to restore PHY mode: %d\n", phy_ret);
++		}
+ 		dwc2_force_mode(hsotg, role == USB_ROLE_HOST);
++		if (role == USB_ROLE_HOST)
++			dwc2_ipad1_host_quirk_apply(hsotg);
+ 
+ 		dev_dbg(hsotg->dev, "resuming %s-session valid\n",
+ 			role == USB_ROLE_NONE ? "No" :
+diff --git a/drivers/usb/dwc2/hcd.c b/drivers/usb/dwc2/hcd.c
+index 30eb8506617c047b84f9e82e74248ed1928d51ab..556f7283f14e75872c74f17135378cc9089484a6 100644
+--- a/drivers/usb/dwc2/hcd.c
++++ b/drivers/usb/dwc2/hcd.c
+@@ -18,6 +18,8 @@
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/slab.h>
++#include <linux/timekeeping.h>
++#include <linux/math64.h>
+ #include <linux/usb.h>
+ 
+ #include <linux/usb/hcd.h>
+@@ -1722,11 +1724,357 @@ static void dwc2_hcd_cleanup_channels(struct dwc2_hsotg *hsotg)
+  */
+ void dwc2_hcd_connect(struct dwc2_hsotg *hsotg)
+ {
++	u32 hprt0;
++
+ 	if (hsotg->lx_state != DWC2_L0)
+ 		usb_hcd_resume_root_hub(hsotg->priv);
+ 
+ 	hsotg->flags.b.port_connect_status_change = 1;
+ 	hsotg->flags.b.port_connect_status = 1;
++	hprt0 = dwc2_readl(hsotg, HPRT0);
++	dev_dbg(hsotg->dev,
++		"USB-TRACE CONNECT HPRT0=0x%08x [CONNSTS=%u CONNDET=%u ENA=%u PWR=%u SPD=%u] flags=0x%08x op_state=%d lx=%d\n",
++		hprt0, !!(hprt0 & HPRT0_CONNSTS),
++		!!(hprt0 & HPRT0_CONNDET), !!(hprt0 & HPRT0_ENA),
++		!!(hprt0 & HPRT0_PWR),
++		(hprt0 & HPRT0_SPD_MASK) >> HPRT0_SPD_SHIFT,
++		hsotg->flags.d32, hsotg->op_state, hsotg->lx_state);
++}
++
++#define DWC2_IPAD1_DISCONNECT_RETRY_MS		20
++#define DWC2_IPAD1_DISCONNECT_MAX_RETRIES	5
++
++static unsigned long dwc2_ipad1_now_ms(void)
++{
++	return (unsigned long)div_u64(ktime_get_ns(), NSEC_PER_MSEC);
++}
++
++void dwc2_ipad1_note_oc(struct dwc2_hsotg *hsotg, u32 hprt0)
++{
++	unsigned long now;
++
++	if (!hsotg->params.ipad1_usb_host_quirk)
++		return;
++
++	now = dwc2_ipad1_now_ms();
++	if (!hsotg->ipad1_oc_count)
++		hsotg->ipad1_oc_first_ms = now;
++	hsotg->ipad1_oc_count++;
++	hsotg->ipad1_oc_last_ms = now;
++	hsotg->ipad1_oc_last_hprt0 = hprt0;
++}
++
++static void dwc2_ipad1_capture_reset_state(struct dwc2_hsotg *hsotg)
++{
++	void __iomem *phy, *gpio;
++
++	hsotg->ipad1_core_gotg = dwc2_readl(hsotg, GOTGCTL);
++	hsotg->ipad1_core_gotgint = dwc2_readl(hsotg, GOTGINT);
++	hsotg->ipad1_core_gusb = dwc2_readl(hsotg, GUSBCFG);
++	hsotg->ipad1_core_ghwcfg2 = dwc2_readl(hsotg, GHWCFG2);
++	hsotg->ipad1_core_hcfg = dwc2_readl(hsotg, HCFG);
++	hsotg->ipad1_core_pcgctl = dwc2_readl(hsotg, PCGCTL);
++	hsotg->ipad1_core_gintsts = dwc2_readl(hsotg, GINTSTS);
++	hsotg->ipad1_core_gintmsk = dwc2_readl(hsotg, GINTMSK);
++
++	hsotg->ipad1_phy_00 = hsotg->ipad1_phy_04 = 0;
++	hsotg->ipad1_phy_08 = hsotg->ipad1_phy_1c = 0;
++	hsotg->ipad1_phy_44 = hsotg->ipad1_phy_48 = 0;
++	hsotg->ipad1_phy_60 = hsotg->ipad1_phy_64 = 0;
++	phy = ioremap(0x86000000, 0x100);
++	if (phy) {
++		hsotg->ipad1_phy_00 = readl_relaxed(phy + 0x00);
++		hsotg->ipad1_phy_04 = readl_relaxed(phy + 0x04);
++		hsotg->ipad1_phy_08 = readl_relaxed(phy + 0x08);
++		hsotg->ipad1_phy_1c = readl_relaxed(phy + 0x1c);
++		hsotg->ipad1_phy_44 = readl_relaxed(phy + 0x44);
++		hsotg->ipad1_phy_48 = readl_relaxed(phy + 0x48);
++		hsotg->ipad1_phy_60 = readl_relaxed(phy + 0x60);
++		hsotg->ipad1_phy_64 = readl_relaxed(phy + 0x64);
++		iounmap(phy);
++	}
++
++	hsotg->ipad1_gpio158 = hsotg->ipad1_gpio159 = 0;
++	gpio = ioremap(0xBFA00000, 0x1000);
++	if (gpio) {
++		hsotg->ipad1_gpio158 = readl_relaxed(gpio + 4 * 158);
++		hsotg->ipad1_gpio159 = readl_relaxed(gpio + 4 * 159);
++		iounmap(gpio);
++	}
++
++	/*
++	 * K48 iBoot DT "usb-complex" node: reg 0x3f108000 under arm-io
++	 * (child 0 -> 0x86100000) with arm-io ranged at 0x80000000, so the
++	 * USB arbitrator USB_CTL register is physical 0xbf108000 offset 0.
++	 * Read-only: AppleS5L8930XUSBArbitrator sets bit 0 for host/OHCI.
++	 */
++	hsotg->ipad1_usb_ctl = 0;
++	{
++		void __iomem *usbctl = ioremap(0xbf108000, 0x1000);
++
++		if (usbctl) {
++			hsotg->ipad1_usb_ctl = readl_relaxed(usbctl);
++			iounmap(usbctl);
++		}
++	}
++}
++
++/*
++ * Diagnostic fallback for the A/B build: if the port reports a connected
++ * device but the hub never issues Set RESET, capture the live state once
++ * and stop.  If no device is connected (CONNSTS=0), stay silent.
++ */
++static void dwc2_ipad1_probe_work(struct work_struct *work)
++{
++	struct dwc2_hsotg *hsotg = container_of(work, struct dwc2_hsotg,
++						ipad1_probe_work.work);
++	unsigned long flags;
++	u32 hprt0;
++	bool take = false;
++
++	if (!hsotg->params.ipad1_usb_host_quirk)
++		return;
++
++	hprt0 = dwc2_readl(hsotg, HPRT0);
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++	if (!hsotg->ipad1_rst_snapshot_done &&
++	    !hsotg->ipad1_summary_printed &&
++	    (hprt0 & HPRT0_CONNSTS)) {
++		hsotg->ipad1_rst_snapshot_done = true;
++		hsotg->ipad1_rst_pre = hprt0;
++		take = true;
++	}
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++
++	if (!take)
++		return;
++
++	dwc2_ipad1_capture_reset_state(hsotg);
++	queue_delayed_work(hsotg->wq_otg, &hsotg->ipad1_summary_work,
++			   msecs_to_jiffies(200));
++}
++
++static void dwc2_ipad1_summary_work(struct work_struct *work)
++{
++	struct dwc2_hsotg *hsotg = container_of(work, struct dwc2_hsotg,
++						ipad1_summary_work.work);
++	unsigned long flags, span;
++	u32 oc_count, oc_last_hprt0, sessreq_count, conndet_count;
++	u32 gotg_pre, gusb_pre, gotg_post, gusb_post;
++	u32 rst_pre, rst_t0, rst_t2, rst_t10, rst_t30, rst_t60;
++	u32 rst_rel, rst_post5;
++	u32 core_gotg, core_gotgint, core_gusb, core_ghwcfg2;
++	u32 core_hcfg, core_pcgctl, core_gintsts, core_gintmsk;
++	u32 phy_00, phy_04, phy_08, phy_1c, phy_44, phy_48, phy_60, phy_64;
++	u32 gpio158, gpio159, usb_ctl;
++
++	if (!hsotg->params.ipad1_usb_host_quirk)
++		return;
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++	if (hsotg->ipad1_summary_printed) {
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return;
++	}
++	hsotg->ipad1_summary_printed = true;
++	oc_count = hsotg->ipad1_oc_count;
++	span = oc_count ? hsotg->ipad1_oc_last_ms -
++			  hsotg->ipad1_oc_first_ms : 0;
++	oc_last_hprt0 = hsotg->ipad1_oc_last_hprt0;
++	sessreq_count = hsotg->ipad1_sessreq_count;
++	conndet_count = hsotg->ipad1_conndet_count;
++	gotg_pre = hsotg->ipad1_gotg_pre;
++	gusb_pre = hsotg->ipad1_gusb_pre;
++	gotg_post = hsotg->ipad1_gotg_post;
++	gusb_post = hsotg->ipad1_gusb_post;
++	rst_pre = hsotg->ipad1_rst_pre;
++	rst_t0 = hsotg->ipad1_rst_t0;
++	rst_t2 = hsotg->ipad1_rst_t2;
++	rst_t10 = hsotg->ipad1_rst_t10;
++	rst_t30 = hsotg->ipad1_rst_t30;
++	rst_t60 = hsotg->ipad1_rst_t60;
++	rst_rel = hsotg->ipad1_rst_rel;
++	rst_post5 = hsotg->ipad1_rst_post5;
++	core_gotg = hsotg->ipad1_core_gotg;
++	core_gotgint = hsotg->ipad1_core_gotgint;
++	core_gusb = hsotg->ipad1_core_gusb;
++	core_ghwcfg2 = hsotg->ipad1_core_ghwcfg2;
++	core_hcfg = hsotg->ipad1_core_hcfg;
++	core_pcgctl = hsotg->ipad1_core_pcgctl;
++	core_gintsts = hsotg->ipad1_core_gintsts;
++	core_gintmsk = hsotg->ipad1_core_gintmsk;
++	phy_00 = hsotg->ipad1_phy_00;
++	phy_04 = hsotg->ipad1_phy_04;
++	phy_08 = hsotg->ipad1_phy_08;
++	phy_1c = hsotg->ipad1_phy_1c;
++	phy_44 = hsotg->ipad1_phy_44;
++	phy_48 = hsotg->ipad1_phy_48;
++	phy_60 = hsotg->ipad1_phy_60;
++	phy_64 = hsotg->ipad1_phy_64;
++	gpio158 = hsotg->ipad1_gpio158;
++	gpio159 = hsotg->ipad1_gpio159;
++	usb_ctl = hsotg->ipad1_usb_ctl;
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++
++	pr_info("==== IPAD1 USB SNAPSHOT (STOP) ====\n"
++		"QUIRK  gotg: pre=0x%08x post=0x%08x  gusb: pre=0x%08x post=0x%08x\n"
++		"RESET  pre=0x%08x t0=0x%08x t2=0x%08x t10=0x%08x\n"
++		"RESET  t30=0x%08x t60=0x%08x rel=0x%08x post5=0x%08x\n"
++		"OCSTAT oc_cnt=%u span=%lums last_hprt0=0x%08x sessreq=%u conndet=%u\n"
++		"CORE   gotg=0x%08x gotgint=0x%08x gusb=0x%08x ghwcfg2=0x%08x\n"
++		"CORE   hcfg=0x%08x pcgctl=0x%08x gintsts=0x%08x gintmsk=0x%08x\n"
++		"PHY    00=0x%08x 04=0x%08x 08=0x%08x 1c=0x%08x\n"
++		"PHY    44=0x%08x 48=0x%08x 60=0x%08x 64=0x%08x\n"
++		"MUX    gpio158=0x%08x gpio159=0x%08x\n"
++		"USBCTL usb_ctl=0x%08x bit0=%u\n"
++		"==== TAKE PHOTO NOW (NO MORE USB LOGS) ====\n",
++		gotg_pre, gotg_post, gusb_pre, gusb_post,
++		rst_pre, rst_t0, rst_t2, rst_t10,
++		rst_t30, rst_t60, rst_rel, rst_post5,
++		oc_count, span, oc_last_hprt0, sessreq_count, conndet_count,
++		core_gotg, core_gotgint, core_gusb, core_ghwcfg2,
++		core_hcfg, core_pcgctl, core_gintsts, core_gintmsk,
++		phy_00, phy_04, phy_08, phy_1c,
++		phy_44, phy_48, phy_60, phy_64,
++		gpio158, gpio159,
++		usb_ctl, usb_ctl & 1);
++
++	/*
++	 * Follow-up A/B test build: keep the one-shot snapshot, but do not
++	 * freeze the framebuffer console so enumeration messages after the
++	 * reset remain visible.
++	 */
++}
++
++/*
++ * Delayed recheck for a transient iPad 1 OCCHG/DISCONNINT event.  The device
++ * stays attached while the spurious overcurrent indication clears, so only
++ * tear down the host session once CONNSTS has remained low for the bounded
++ * retry window.
++ */
++static void dwc2_ipad1_disconnect_work(struct work_struct *work)
++{
++	struct dwc2_hsotg *hsotg = container_of(work, struct dwc2_hsotg,
++						 ipad1_disconnect_work.work);
++	unsigned long flags;
++	u32 hprt0;
++
++	spin_lock_irqsave(&hsotg->lock, flags);
++
++	if (!hsotg->params.ipad1_usb_host_quirk ||
++	    !hsotg->ipad1_disconnect_pending) {
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return;
++	}
++
++	hprt0 = dwc2_readl(hsotg, HPRT0);
++
++	if (hsotg->op_state != OTG_STATE_A_HOST) {
++		hsotg->ipad1_disconnect_pending = false;
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return;
++	}
++
++	if (hprt0 & HPRT0_CONNSTS) {
++		hsotg->ipad1_disconnect_pending = false;
++		hsotg->ipad1_disconnect_retries = 0;
++		dev_dbg(hsotg->dev,
++			"ipad1-usb-host-quirk: deferred disconnect cancelled, device still attached HPRT0=0x%08x\n",
++			hprt0);
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return;
++	}
++
++	if (hsotg->ipad1_disconnect_retries <
++	    DWC2_IPAD1_DISCONNECT_MAX_RETRIES) {
++		u32 hprt0_modify;
++
++		hsotg->ipad1_disconnect_retries++;
++		if (!(hprt0 & HPRT0_PWR) &&
++		    !(hprt0 & HPRT0_OVRCURRACT)) {
++			hprt0_modify = hprt0;
++			hprt0_modify &= ~(HPRT0_ENA | HPRT0_CONNDET |
++					  HPRT0_ENACHG | HPRT0_OVRCURRCHG);
++			hprt0_modify |= HPRT0_PWR;
++			dwc2_writel(hsotg, hprt0_modify, HPRT0);
++		}
++		queue_delayed_work(hsotg->wq_otg,
++				   &hsotg->ipad1_disconnect_work,
++				   msecs_to_jiffies(
++					DWC2_IPAD1_DISCONNECT_RETRY_MS));
++		spin_unlock_irqrestore(&hsotg->lock, flags);
++		return;
++	}
++
++	hsotg->ipad1_disconnect_pending = false;
++	hsotg->ipad1_disconnect_retries = 0;
++	dev_dbg(hsotg->dev,
++		"ipad1-usb-host-quirk: deferred disconnect confirmed (CONNSTS=0) HPRT0=0x%08x\n",
++		hprt0);
++	dwc2_hcd_disconnect(hsotg, false);
++
++	spin_unlock_irqrestore(&hsotg->lock, flags);
++}
++
++/*
++ * Re-asserting PrtPwr after the iPad 1 transient OC glitch makes DWC2 raise
++ * CONNDET even though the device never detached.  If the hub was already
++ * told the port is connected, acknowledge that CONNDET without reporting a
++ * new connection; otherwise port_connect_status_change bounces every 100 ms
++ * and the hub never completes its stable-connection debounce.
++ */
++void dwc2_ipad1_clear_spurious_conndet(struct dwc2_hsotg *hsotg)
++{
++	u32 hprt0, hprt0_modify;
++
++	hprt0 = dwc2_readl(hsotg, HPRT0);
++	if (!(hprt0 & HPRT0_CONNDET))
++		return;
++
++	hsotg->ipad1_conndet_count++;
++	hprt0_modify = hprt0;
++	hprt0_modify &= ~(HPRT0_ENA | HPRT0_CONNDET | HPRT0_ENACHG |
++			  HPRT0_OVRCURRCHG);
++	hprt0_modify |= HPRT0_PWR | HPRT0_CONNDET;
++	dwc2_writel(hsotg, hprt0_modify, HPRT0);
++
++	dev_dbg(hsotg->dev,
++		"ipad1-usb-host-quirk: cleared spurious CONNDET, keeping existing connection HPRT0=0x%08x -> 0x%08x\n",
++		hprt0, dwc2_readl(hsotg, HPRT0));
++}
++
++/*
++ * Called from the common interrupt handler with hsotg->lock held and IRQs
++ * disabled when an OCCHG/disconnect combination cleared PrtPwr on iPad 1.
++ */
++bool dwc2_ipad1_defer_disconnect(struct dwc2_hsotg *hsotg, u32 hprt0)
++{
++	u32 hprt0_modify;
++	bool was_connected = hsotg->flags.b.port_connect_status;
++
++	if (!hsotg->params.ipad1_usb_host_quirk || !hsotg->wq_otg)
++		return false;
++
++	dwc2_ipad1_note_oc(hsotg, hprt0);
++
++	hprt0_modify = hprt0;
++	hprt0_modify &= ~(HPRT0_ENA | HPRT0_CONNDET | HPRT0_ENACHG |
++			  HPRT0_OVRCURRCHG);
++	hprt0_modify |= HPRT0_PWR;
++	dwc2_writel(hsotg, hprt0_modify | HPRT0_OVRCURRCHG, HPRT0);
++	if (was_connected)
++		dwc2_ipad1_clear_spurious_conndet(hsotg);
++
++	hsotg->ipad1_disconnect_pending = true;
++	hsotg->ipad1_disconnect_retries = 0;
++	queue_delayed_work(hsotg->wq_otg, &hsotg->ipad1_disconnect_work,
++			   msecs_to_jiffies(DWC2_IPAD1_DISCONNECT_RETRY_MS));
++
++	dev_dbg(hsotg->dev,
++		"ipad1-usb-host-quirk: transient OC disconnect; re-armed PWR and deferred teardown HPRT0=0x%08x -> 0x%08x (was_connected=%u)\n",
++		hprt0, dwc2_readl(hsotg, HPRT0), was_connected);
++	return true;
+ }
+ 
+ /**
+@@ -1742,6 +2090,14 @@ void dwc2_hcd_disconnect(struct dwc2_hsotg *hsotg, bool force)
+ 	u32 intr;
+ 	u32 hprt0;
+ 
++	hprt0 = dwc2_readl(hsotg, HPRT0);
++	dev_dbg(hsotg->dev,
++		"USB-TRACE DISCONNECT force=%d op_state=%d HPRT0=0x%08x [CONNSTS=%u CONNDET=%u ENA=%u PWR=%u] flags=0x%08x\n",
++		force, hsotg->op_state, hprt0,
++		!!(hprt0 & HPRT0_CONNSTS), !!(hprt0 & HPRT0_CONNDET),
++		!!(hprt0 & HPRT0_ENA), !!(hprt0 & HPRT0_PWR),
++		hsotg->flags.d32);
++
+ 	/* Set status flags for the hub driver */
+ 	hsotg->flags.b.port_connect_status_change = 1;
+ 	hsotg->flags.b.port_connect_status = 0;
+@@ -2245,6 +2601,8 @@ static void dwc2_core_host_init(struct dwc2_hsotg *hsotg)
+ 	/* Enable ACG feature in host mode, if supported */
+ 	dwc2_enable_acg(hsotg);
+ 
++	dwc2_ipad1_host_quirk_apply(hsotg);
++
+ 	/* Turn on the vbus power */
+ 	dev_dbg(hsotg->dev, "Init: Port Power? op_state=%d\n", hsotg->op_state);
+ 	if (hsotg->op_state == OTG_STATE_A_HOST) {
+@@ -3155,13 +3513,13 @@ static void dwc2_conn_id_status_change(struct work_struct *work)
+ 		/* Wait for switch to device mode */
+ 		dev_dbg(hsotg->dev, "connId B\n");
+ 		if (hsotg->bus_suspended) {
+-			dev_info(hsotg->dev,
+-				 "Do port resume before switching to device mode\n");
++			dev_dbg(hsotg->dev,
++				"Do port resume before switching to device mode\n");
+ 			dwc2_port_resume(hsotg);
+ 		}
+ 		while (!dwc2_is_device_mode(hsotg)) {
+-			dev_info(hsotg->dev,
+-				 "Waiting for Peripheral Mode, Mode=%s\n",
++			dev_dbg(hsotg->dev,
++				"Waiting for Peripheral Mode, Mode=%s\n",
+ 				 dwc2_is_host_mode(hsotg) ? "Host" :
+ 				 "Peripheral");
+ 			msleep(20);
+@@ -3202,7 +3560,7 @@ static void dwc2_conn_id_status_change(struct work_struct *work)
+ 		/* A-Device connector (Host Mode) */
+ 		dev_dbg(hsotg->dev, "connId A\n");
+ 		while (!dwc2_is_host_mode(hsotg)) {
+-			dev_info(hsotg->dev, "Waiting for Host Mode, Mode=%s\n",
++			dev_dbg(hsotg->dev, "Waiting for Host Mode, Mode=%s\n",
+ 				 dwc2_is_host_mode(hsotg) ?
+ 				 "Host" : "Peripheral");
+ 			msleep(20);
+@@ -3389,6 +3747,7 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 	u32 speed;
+ 	u32 pcgctl;
+ 	u32 pwr;
++	bool ipad1_snapshot = false;
+ 
+ 	switch (typereq) {
+ 	case ClearHubFeature:
+@@ -3452,6 +3811,10 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			 */
+ 			dev_dbg(hsotg->dev,
+ 				"ClearPortFeature USB_PORT_FEAT_C_CONNECTION\n");
++			dev_dbg(hsotg->dev,
++				"USB-TRACE hub Clear C_CONNECTION (was %u) HPRT0=0x%08x flags=0x%08x\n",
++				hsotg->flags.b.port_connect_status_change,
++				dwc2_readl(hsotg, HPRT0), hsotg->flags.d32);
+ 			hsotg->flags.b.port_connect_status_change = 0;
+ 			break;
+ 
+@@ -3459,6 +3822,10 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			/* Clears driver's internal Port Reset Change flag */
+ 			dev_dbg(hsotg->dev,
+ 				"ClearPortFeature USB_PORT_FEAT_C_RESET\n");
++			dev_dbg(hsotg->dev,
++				"USB-TRACE hub Clear C_RESET (was %u) HPRT0=0x%08x flags=0x%08x\n",
++				hsotg->flags.b.port_reset_change,
++				dwc2_readl(hsotg, HPRT0), hsotg->flags.d32);
+ 			hsotg->flags.b.port_reset_change = 0;
+ 			break;
+ 
+@@ -3469,6 +3836,10 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			 */
+ 			dev_dbg(hsotg->dev,
+ 				"ClearPortFeature USB_PORT_FEAT_C_ENABLE\n");
++			dev_dbg(hsotg->dev,
++				"USB-TRACE hub Clear C_ENABLE (was %u) HPRT0=0x%08x flags=0x%08x\n",
++				hsotg->flags.b.port_enable_change,
++				dwc2_readl(hsotg, HPRT0), hsotg->flags.d32);
+ 			hsotg->flags.b.port_enable_change = 0;
+ 			break;
+ 
+@@ -3541,7 +3912,18 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			port_status |= USB_PORT_STAT_C_L1 << 16;
+ 		if (hsotg->flags.b.port_reset_change)
+ 			port_status |= USB_PORT_STAT_C_RESET << 16;
+-		if (hsotg->flags.b.port_over_current_change) {
++		if (hsotg->params.ipad1_usb_host_quirk) {
++			/*
++			 * This board's USB_VBUS sense is not a real host-port
++			 * overcurrent comparator.  Keep the flag from leaking
++			 * into the hub status even if it was set elsewhere.
++			 */
++			if (hsotg->flags.b.port_over_current_change) {
++				dev_dbg(hsotg->dev,
++					"ignoring stale port overcurrent flag\n");
++				hsotg->flags.b.port_over_current_change = 0;
++			}
++		} else if (hsotg->flags.b.port_over_current_change) {
+ 			dev_warn(hsotg->dev, "Overcurrent change detected\n");
+ 			port_status |= USB_PORT_STAT_C_OVERCURRENT << 16;
+ 		}
+@@ -3565,8 +3947,13 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			port_status |= USB_PORT_STAT_ENABLE;
+ 		if (hprt0 & HPRT0_SUSP)
+ 			port_status |= USB_PORT_STAT_SUSPEND;
+-		if (hprt0 & HPRT0_OVRCURRACT)
+-			port_status |= USB_PORT_STAT_OVERCURRENT;
++		if (hprt0 & HPRT0_OVRCURRACT) {
++			if (hsotg->params.ipad1_usb_host_quirk)
++				dev_dbg(hsotg->dev,
++					"ignoring HPRT0 overcurrent-active bit\n");
++			else
++				port_status |= USB_PORT_STAT_OVERCURRENT;
++		}
+ 		if (hprt0 & HPRT0_RST)
+ 			port_status |= USB_PORT_STAT_RESET;
+ 		if (hprt0 & HPRT0_PWR)
+@@ -3595,7 +3982,7 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			       USB_PORT_STAT_CONNECTION)) {
+ 				u32 hcfg;
+ 
+-				dev_info(hsotg->dev, "Enabling descriptor DMA mode\n");
++				dev_dbg(hsotg->dev, "Enabling descriptor DMA mode\n");
+ 				hsotg->params.dma_desc_enable = true;
+ 				hcfg = dwc2_readl(hsotg, HCFG);
+ 				hcfg |= HCFG_DESCDMA;
+@@ -3644,6 +4031,9 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			pwr = hprt0 & HPRT0_PWR;
+ 			hprt0 |= HPRT0_PWR;
+ 			dwc2_writel(hsotg, hprt0, HPRT0);
++			dev_dbg(hsotg->dev,
++				"USB-TRACE hub Set POWER (was %u) HPRT0=0x%08x\n",
++				!!pwr, dwc2_readl(hsotg, HPRT0));
+ 			if (!pwr)
+ 				dwc2_vbus_supply_init(hsotg);
+ 			break;
+@@ -3653,6 +4043,9 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 				"SetPortFeature - USB_PORT_FEAT_RESET\n");
+ 
+ 			hprt0 = dwc2_read_hprt0(hsotg);
++			dev_dbg(hsotg->dev,
++				"USB-TRACE hub Set RESET begin HPRT0=0x%08x\n",
++				hprt0);
+ 
+ 			if (hsotg->hibernated) {
+ 				retval = dwc2_exit_hibernation(hsotg, 0, 1, 1);
+@@ -3690,18 +4083,62 @@ static int dwc2_hcd_hub_control(struct dwc2_hsotg *hsotg, u16 typereq,
+ 			 * within 1ms of the HNP success interrupt
+ 			 */
+ 			if (!dwc2_hcd_is_b_host(hsotg)) {
++				ipad1_snapshot = hsotg->params.ipad1_usb_host_quirk &&
++						 !hsotg->ipad1_rst_snapshot_done &&
++						 !hsotg->ipad1_summary_printed &&
++						 (hprt0 & HPRT0_CONNSTS);
++				if (ipad1_snapshot) {
++					hsotg->ipad1_rst_snapshot_done = true;
++					hsotg->ipad1_rst_pre = hprt0;
++				}
+ 				hprt0 |= HPRT0_PWR | HPRT0_RST;
+ 				dev_dbg(hsotg->dev,
+ 					"In host mode, hprt0=%08x\n", hprt0);
+ 				dwc2_writel(hsotg, hprt0, HPRT0);
++				if (ipad1_snapshot) {
++					hsotg->ipad1_rst_t0 =
++						dwc2_readl(hsotg, HPRT0);
++					msleep(2);
++					hsotg->ipad1_rst_t2 =
++						dwc2_readl(hsotg, HPRT0);
++					msleep(8);
++					hsotg->ipad1_rst_t10 =
++						dwc2_readl(hsotg, HPRT0);
++					dwc2_ipad1_capture_reset_state(hsotg);
++					msleep(20);
++					hsotg->ipad1_rst_t30 =
++						dwc2_readl(hsotg, HPRT0);
++					msleep(30);
++					hsotg->ipad1_rst_t60 =
++						dwc2_readl(hsotg, HPRT0);
++				} else {
++					dev_dbg(hsotg->dev,
++						"USB-TRACE hub Set RESET asserted HPRT0=0x%08x\n",
++						dwc2_readl(hsotg, HPRT0));
++				}
+ 				if (!pwr)
+ 					dwc2_vbus_supply_init(hsotg);
+ 			}
+ 
+ 			/* Clear reset bit in 10ms (FS/LS) or 50ms (HS) */
+-			msleep(50);
++			if (!ipad1_snapshot)
++				msleep(50);
+ 			hprt0 &= ~HPRT0_RST;
+ 			dwc2_writel(hsotg, hprt0, HPRT0);
++			if (ipad1_snapshot) {
++				hsotg->ipad1_rst_rel =
++					dwc2_readl(hsotg, HPRT0);
++				msleep(5);
++				hsotg->ipad1_rst_post5 =
++					dwc2_readl(hsotg, HPRT0);
++				queue_delayed_work(hsotg->wq_otg,
++						   &hsotg->ipad1_summary_work,
++						   msecs_to_jiffies(200));
++			} else {
++				dev_dbg(hsotg->dev,
++					"USB-TRACE hub Set RESET released HPRT0=0x%08x\n",
++					dwc2_readl(hsotg, HPRT0));
++			}
+ 			hsotg->lx_state = DWC2_L0; /* Now back to On state */
+ 			break;
+ 
+@@ -4215,9 +4652,15 @@ static void dwc2_hcd_reset_func(struct work_struct *work)
+ 	spin_lock_irqsave(&hsotg->lock, flags);
+ 
+ 	hprt0 = dwc2_read_hprt0(hsotg);
++	dev_dbg(hsotg->dev,
++		"USB-TRACE reset_func (timer) begin HPRT0=0x%08x\n",
++		hprt0);
+ 	hprt0 &= ~HPRT0_RST;
+ 	dwc2_writel(hsotg, hprt0, HPRT0);
+ 	hsotg->flags.b.port_reset_change = 1;
++	dev_dbg(hsotg->dev,
++		"USB-TRACE reset_func (timer) done HPRT0=0x%08x flags=0x%08x\n",
++		dwc2_readl(hsotg, HPRT0), hsotg->flags.d32);
+ 
+ 	spin_unlock_irqrestore(&hsotg->lock, flags);
+ }
+@@ -4960,7 +5403,7 @@ static void dwc2_free_dev(struct usb_hcd *hcd, struct usb_device *udev)
+ 	 */
+ 	if (udev->parent && udev->parent->speed > USB_SPEED_UNKNOWN &&
+ 	    udev->parent->speed < USB_SPEED_HIGH) {
+-		dev_info(hsotg->dev, "Set speed to default high-speed\n");
++		dev_dbg(hsotg->dev, "Set speed to default high-speed\n");
+ 		dwc2_change_bus_speed(hcd, HPRT0_SPD_HIGH_SPEED);
+ 	}
+ }
+@@ -4973,7 +5416,7 @@ static int dwc2_reset_device(struct usb_hcd *hcd, struct usb_device *udev)
+ 		return 0;
+ 
+ 	if (udev->speed == USB_SPEED_HIGH) {
+-		dev_info(hsotg->dev, "Set speed to high-speed\n");
++		dev_dbg(hsotg->dev, "Set speed to high-speed\n");
+ 		dwc2_change_bus_speed(hcd, HPRT0_SPD_HIGH_SPEED);
+ 	} else if ((udev->speed == USB_SPEED_FULL ||
+ 				udev->speed == USB_SPEED_LOW)) {
+@@ -4981,7 +5424,7 @@ static int dwc2_reset_device(struct usb_hcd *hcd, struct usb_device *udev)
+ 		 * Change speed setting to full-speed if there's
+ 		 * a full-speed or low-speed device plugged in.
+ 		 */
+-		dev_info(hsotg->dev, "Set speed to full-speed\n");
++		dev_dbg(hsotg->dev, "Set speed to full-speed\n");
+ 		dwc2_change_bus_speed(hcd, HPRT0_SPD_FULL_SPEED);
+ 	}
+ 
+@@ -5074,6 +5517,10 @@ static void dwc2_hcd_free(struct dwc2_hsotg *hsotg)
+ 	}
+ 
+ 	if (hsotg->wq_otg) {
++		cancel_delayed_work_sync(&hsotg->ipad1_disconnect_work);
++		cancel_delayed_work_sync(&hsotg->ipad1_summary_work);
++		cancel_delayed_work_sync(&hsotg->ipad1_probe_work);
++		hsotg->ipad1_disconnect_pending = false;
+ 		if (!cancel_work_sync(&hsotg->wf_otg))
+ 			flush_workqueue(hsotg->wq_otg);
+ 		destroy_workqueue(hsotg->wq_otg);
+@@ -5193,6 +5640,53 @@ int dwc2_hcd_init(struct dwc2_hsotg *hsotg)
+ 		goto error2;
+ 	}
+ 	INIT_WORK(&hsotg->wf_otg, dwc2_conn_id_status_change);
++	INIT_DELAYED_WORK(&hsotg->ipad1_disconnect_work,
++			  dwc2_ipad1_disconnect_work);
++	hsotg->ipad1_disconnect_pending = false;
++	hsotg->ipad1_disconnect_retries = 0;
++	INIT_DELAYED_WORK(&hsotg->ipad1_summary_work,
++			  dwc2_ipad1_summary_work);
++	INIT_DELAYED_WORK(&hsotg->ipad1_probe_work,
++			  dwc2_ipad1_probe_work);
++	hsotg->ipad1_rst_snapshot_done = false;
++	hsotg->ipad1_summary_printed = false;
++	hsotg->ipad1_oc_first_ms = 0;
++	hsotg->ipad1_oc_last_ms = 0;
++	hsotg->ipad1_oc_count = 0;
++	hsotg->ipad1_oc_last_hprt0 = 0;
++	hsotg->ipad1_sessreq_count = 0;
++	hsotg->ipad1_conndet_count = 0;
++	hsotg->ipad1_gotg_pre = 0;
++	hsotg->ipad1_gusb_pre = 0;
++	hsotg->ipad1_gotg_post = 0;
++	hsotg->ipad1_gusb_post = 0;
++	hsotg->ipad1_rst_pre = 0;
++	hsotg->ipad1_rst_t0 = 0;
++	hsotg->ipad1_rst_t2 = 0;
++	hsotg->ipad1_rst_t10 = 0;
++	hsotg->ipad1_rst_t30 = 0;
++	hsotg->ipad1_rst_t60 = 0;
++	hsotg->ipad1_rst_rel = 0;
++	hsotg->ipad1_rst_post5 = 0;
++	hsotg->ipad1_core_gotg = 0;
++	hsotg->ipad1_core_gotgint = 0;
++	hsotg->ipad1_core_gusb = 0;
++	hsotg->ipad1_core_ghwcfg2 = 0;
++	hsotg->ipad1_core_hcfg = 0;
++	hsotg->ipad1_core_pcgctl = 0;
++	hsotg->ipad1_core_gintsts = 0;
++	hsotg->ipad1_core_gintmsk = 0;
++	hsotg->ipad1_phy_00 = 0;
++	hsotg->ipad1_phy_04 = 0;
++	hsotg->ipad1_phy_08 = 0;
++	hsotg->ipad1_phy_1c = 0;
++	hsotg->ipad1_phy_44 = 0;
++	hsotg->ipad1_phy_48 = 0;
++	hsotg->ipad1_phy_60 = 0;
++	hsotg->ipad1_phy_64 = 0;
++	hsotg->ipad1_gpio158 = 0;
++	hsotg->ipad1_gpio159 = 0;
++	hsotg->ipad1_usb_ctl = 0;
+ 
+ 	timer_setup(&hsotg->wkp_timer, dwc2_wakeup_detected, 0);
+ 
+@@ -5335,6 +5829,11 @@ int dwc2_hcd_init(struct dwc2_hsotg *hsotg)
+ 
+ 	dwc2_enable_global_interrupts(hsotg);
+ 
++	if (hsotg->params.ipad1_usb_host_quirk)
++		queue_delayed_work(hsotg->wq_otg,
++				   &hsotg->ipad1_probe_work,
++				   msecs_to_jiffies(10000));
++
+ 	return 0;
+ 
+ error4:
+diff --git a/drivers/usb/dwc2/hcd_intr.c b/drivers/usb/dwc2/hcd_intr.c
+index 5c7538d498dd1194d9d328511f583b40c557cd5e..10cbc84e1b1bb9318eb8e3896318925476b7ac1f 100644
+--- a/drivers/usb/dwc2/hcd_intr.c
++++ b/drivers/usb/dwc2/hcd_intr.c
+@@ -51,10 +51,10 @@ static void dwc2_track_missed_sofs(struct dwc2_hsotg *hsotg)
+ 	} else if (!hsotg->dumped_frame_num_array) {
+ 		int i;
+ 
+-		dev_info(hsotg->dev, "Frame     Last Frame\n");
+-		dev_info(hsotg->dev, "-----     ----------\n");
++		dev_dbg(hsotg->dev, "Frame     Last Frame\n");
++		dev_dbg(hsotg->dev, "-----     ----------\n");
+ 		for (i = 0; i < FRAME_NUM_ARRAY_SIZE; i++) {
+-			dev_info(hsotg->dev, "0x%04x    0x%04x\n",
++			dev_dbg(hsotg->dev, "0x%04x    0x%04x\n",
+ 				 hsotg->frame_num_array[i],
+ 				 hsotg->last_frame_num_array[i]);
+ 		}
+@@ -241,6 +241,13 @@ static void dwc2_hprt0_enable(struct dwc2_hsotg *hsotg, u32 hprt0,
+ 	u32 fslspclksel;
+ 	u32 hfir;
+ 
++	dev_dbg(hsotg->dev,
++		"USB-TRACE port_enable_irq HPRT0=0x%08x [CONNSTS=%u ENA=%u ENACHG=%u PWR=%u RST=%u SPD=%u]\n",
++		hprt0, !!(hprt0 & HPRT0_CONNSTS), !!(hprt0 & HPRT0_ENA),
++		 !!(hprt0 & HPRT0_ENACHG), !!(hprt0 & HPRT0_PWR),
++		 !!(hprt0 & HPRT0_RST),
++		 (hprt0 & HPRT0_SPD_MASK) >> HPRT0_SPD_SHIFT);
++
+ 	dev_vdbg(hsotg->dev, "%s(%p)\n", __func__, hsotg);
+ 
+ 	/* Every time when port enables calculate HFIR.FrInterval */
+@@ -332,6 +339,17 @@ static void dwc2_port_intr(struct dwc2_hsotg *hsotg)
+ 	hprt0 = dwc2_readl(hsotg, HPRT0);
+ 	hprt0_modify = hprt0;
+ 
++	dev_dbg(hsotg->dev,
++		"USB-TRACE port_irq HPRT0=0x%08x [CONNSTS=%u CONNDET=%u ENA=%u ENACHG=%u PWR=%u RST=%u SUSP=%u OC=%u OCCHG=%u LNSTS=%u SPD=%u] flags=0x%08x\n",
++		hprt0, !!(hprt0 & HPRT0_CONNSTS), !!(hprt0 & HPRT0_CONNDET),
++		 !!(hprt0 & HPRT0_ENA), !!(hprt0 & HPRT0_ENACHG),
++		 !!(hprt0 & HPRT0_PWR), !!(hprt0 & HPRT0_RST),
++		 !!(hprt0 & HPRT0_SUSP), !!(hprt0 & HPRT0_OVRCURRACT),
++		 !!(hprt0 & HPRT0_OVRCURRCHG),
++		 (hprt0 & HPRT0_LNSTS_MASK) >> HPRT0_LNSTS_SHIFT,
++		 (hprt0 & HPRT0_SPD_MASK) >> HPRT0_SPD_SHIFT,
++		 hsotg->flags.d32);
++
+ 	/*
+ 	 * Clear appropriate bits in HPRT0 to clear the interrupt bit in
+ 	 * GINTSTS
+@@ -339,6 +357,45 @@ static void dwc2_port_intr(struct dwc2_hsotg *hsotg)
+ 	hprt0_modify &= ~(HPRT0_ENA | HPRT0_CONNDET | HPRT0_ENACHG |
+ 			  HPRT0_OVRCURRCHG);
+ 
++	/*
++	 * Overcurrent Change Interrupt.
++	 *
++	 * Handle this before the CONNDET/ENACHG writes so a power restore is
++	 * present in hprt0_modify for every HPRT0 write in this pass.  On the
++	 * iPad 1 the VBUS protection path can generate a transient OC change
++	 * with OC inactive while clearing PrtPwr; restore power only when the
++	 * live OC input is low, leaving a real overcurrent powered down.
++	 */
++	if (hprt0 & HPRT0_OVRCURRCHG) {
++		if (hsotg->params.ipad1_usb_host_quirk) {
++			dwc2_ipad1_note_oc(hsotg, hprt0);
++			if (!(hprt0 & HPRT0_OVRCURRACT) &&
++			    !(hprt0 & HPRT0_PWR)) {
++				hprt0_modify |= HPRT0_PWR;
++				dev_dbg(hsotg->dev,
++					"USB-TRACE OC change inactive; re-arming port power HPRT0=0x%08x\n",
++					hprt0);
++			} else if (hprt0 & HPRT0_OVRCURRACT) {
++				dev_dbg(hsotg->dev,
++					"USB-TRACE OC remains active; leaving port power off HPRT0=0x%08x\n",
++					hprt0);
++			}
++
++			dwc2_writel(hsotg, hprt0_modify | HPRT0_OVRCURRCHG,
++				    HPRT0);
++			dev_dbg(hsotg->dev,
++				"USB-TRACE OC acknowledgement complete HPRT0=0x%08x\n",
++				dwc2_readl(hsotg, HPRT0));
++		} else {
++			dwc2_writel(hsotg, hprt0_modify | HPRT0_OVRCURRCHG,
++				    HPRT0);
++			dev_vdbg(hsotg->dev,
++				 "  --Port Interrupt HPRT0=0x%08x Port Overcurrent Changed--\n",
++				 hprt0);
++			hsotg->flags.b.port_over_current_change = 1;
++		}
++	}
++
+ 	/*
+ 	 * Port Connect Detected
+ 	 * Set flag and clear if detected
+@@ -349,7 +406,22 @@ static void dwc2_port_intr(struct dwc2_hsotg *hsotg)
+ 		dev_vdbg(hsotg->dev,
+ 			 "--Port Interrupt HPRT0=0x%08x Port Connect Detected--\n",
+ 			 hprt0);
+-		dwc2_hcd_connect(hsotg);
++		/*
++		 * On the iPad 1, re-asserting PrtPwr after the transient OC
++		 * glitch raises CONNDET on a port that never detached.  Do not
++		 * bounce port_connect_status_change for an already-connected
++		 * port; otherwise the hub's 100 ms stable-connect debounce
++		 * restarts every cycle and it never issues PORT_RESET.
++		 */
++		if (hsotg->params.ipad1_usb_host_quirk &&
++		    hsotg->flags.b.port_connect_status) {
++			hsotg->ipad1_conndet_count++;
++			dev_dbg(hsotg->dev,
++				"ipad1-usb-host-quirk: spurious CONNDET while connected; keeping connection HPRT0=0x%08x\n",
++				dwc2_readl(hsotg, HPRT0));
++		} else {
++			dwc2_hcd_connect(hsotg);
++		}
+ 
+ 		/*
+ 		 * The Hub driver asserts a reset when it sees port connect
+@@ -382,16 +454,6 @@ static void dwc2_port_intr(struct dwc2_hsotg *hsotg)
+ 			}
+ 		}
+ 	}
+-
+-	/* Overcurrent Change Interrupt */
+-	if (hprt0 & HPRT0_OVRCURRCHG) {
+-		dwc2_writel(hsotg, hprt0_modify | HPRT0_OVRCURRCHG,
+-			    HPRT0);
+-		dev_vdbg(hsotg->dev,
+-			 "  --Port Interrupt HPRT0=0x%08x Port Overcurrent Changed--\n",
+-			 hprt0);
+-		hsotg->flags.b.port_over_current_change = 1;
+-	}
+ }
+ 
+ /*
+@@ -1939,9 +2001,9 @@ static void dwc2_hc_chhltd_intr_dma(struct dwc2_hsotg *hsotg,
+ 			}
+ 		}
+ 	} else {
+-		dev_info(hsotg->dev,
+-			 "NYET/NAK/ACK/other in non-error case, 0x%08x\n",
+-			 chan->hcint);
++		dev_dbg(hsotg->dev,
++			"NYET/NAK/ACK/other in non-error case, 0x%08x\n",
++			chan->hcint);
+ error:
+ 		/* Failthrough: use 3-strikes rule */
+ 		qtd->error_count++;
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+index 6185b33e982c1a25d9645cf4026cb5f1e3a0a63f..b581df8fd8bf77e35b3dd60a712bb0ab4d983844 100644
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -114,6 +114,8 @@ static void dwc2_set_s5l8702_params(struct dwc2_hsotg *hsotg)
+ 	p->otg_caps.hnp_support = true;
+ 	p->otg_caps.srp_support = true;
+ 	p->phy_utmi_width = 16;
++	p->ipad1_usb_host_quirk = device_property_read_bool(
++		hsotg->dev, "apple,ipad1-usb-host-quirk");
+ }
+ 
+ static void dwc2_set_socfpga_agilex_params(struct dwc2_hsotg *hsotg)
+diff --git a/drivers/usb/dwc2/platform.c b/drivers/usb/dwc2/platform.c
+index 3f83ecc9fc236e11aac22e3bd81586cebaed5781..9f4fedd95de7edb61155bcdc4bc7b4f7ff60303f 100644
+--- a/drivers/usb/dwc2/platform.c
++++ b/drivers/usb/dwc2/platform.c
+@@ -602,6 +602,10 @@ static int dwc2_driver_probe(struct platform_device *dev)
+ 			goto error_drd;
+ 		}
+ 		hsotg->hcd_enabled = 1;
++		dev_info(hsotg->dev,
++			 "USB diag after HCD init: GOTGCTL=%08x GUSBCFG=%08x HPRT0=%08x\n",
++			 dwc2_readl(hsotg, GOTGCTL), dwc2_readl(hsotg, GUSBCFG),
++			 dwc2_readl(hsotg, HPRT0));
+ 	}
+ 
+ 	platform_set_drvdata(dev, hsotg);

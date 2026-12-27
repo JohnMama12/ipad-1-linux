@@ -55,6 +55,18 @@ docs/images/*
 scripts/*
 !scripts/build-rootfs.sh
 
+# Allow corresponding kernel source, config, initramfs init and PMU module (GPL-2.0)
+!kernel/
+kernel/*
+!kernel/README.md
+!kernel/linux-6.17-ipad1g.patch
+!kernel/config-6.17-ipad1g
+!kernel/initramfs-init
+!kernel/pmu_i2c_probe/
+kernel/pmu_i2c_probe/*
+!kernel/pmu_i2c_probe/Makefile
+!kernel/pmu_i2c_probe/pmu_i2c_probe.c
+
 # Release binaries & build outputs (ALWAYS ignored)
 release/
 build-rootfs-work/

@@ -14,7 +14,7 @@ This project was created entirely with the use of various AI tools including, Op
 
 This project boots **Linux 6.17** with an **Alpine Linux** desktop environment on a first-generation iPad (`iPad1,1`, Apple A4 / S5L8930 SoC, single-core Cortex-A8, 256 MB RAM).
 
-- The kernel is built from the upstream **Linux 6.17** port in [`archeYR/linux`](https://github.com/archeYR/linux), branch **`apple-n90`**, commit [`8e79d535d2068ae9b9475d2e6850a6edd67fad5b`](https://github.com/archeYR/linux/commit/8e79d535d2068ae9b9475d2e6850a6edd67fad5b) (*"Add kernel config for S5L8930"* by Adam Slabon), on top of Linux `6.17-rc1`. That tree adds initial Apple A4/S5L8930 support for iPhone 4 and iPad; this project adds iPad 1 (`k48`) device-tree, PMU/USB/PHY, GPIO/SPI and touch patches on top of it. See [Credits & Licensing](#6-credits--licensing).
+- The kernel is built from the upstream **Linux 6.17** port in [`archeYR/linux`](https://github.com/archeYR/linux), branch **`apple-n90`**, commit [`8e79d535d2068ae9b9475d2e6850a6edd67fad5b`](https://github.com/archeYR/linux/commit/8e79d535d2068ae9b9475d2e6850a6edd67fad5b) (*"Add kernel config for S5L8930"* by Adam Slabon), on top of Linux `6.17-rc1`. That tree adds initial Apple A4/S5L8930 support for iPhone 4 and iPad; this project adds iPad 1 (`k48`) device-tree, platform/clock-gate, GPIO and PMU/USB/PHY patches on top of it (the corresponding patched kernel source is included under [`kernel/`](kernel/)). Experimental Zephyr-2/BCM5974/Cascadia touch code is excluded. See [Credits & Licensing](#6-credits--licensing).
 - It uses a **custom-patched OpeniBoot** (not a 1:1 copy of the original OpeniBoot codebase) loaded purely into RAM via **pwned DFU** mode.
 - The boot process is **tethered** (a host computer is required on every boot). There are **no plans to make it untethered** yet.
 - Once booted, the root filesystem lives persistently on a **USB flash drive** connected through the Apple 30-pin **Camera Connection Kit**. (Persistent storage works, though the device should **not** be treated as a fully usable everyday computer.)
@@ -201,23 +201,32 @@ The Linux 6.17 kernel in `zImage-k48-6.17` is **not** a from-scratch kernel port
 
 **Our modifications on top of that tree (also `GPL-2.0-only`):**
 
-- `arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts` — iPad 1 (`k48`) device tree, appended DTB, PMU I2C, USB PHY/DWC2, GPIO/SPI and touch nodes.
-- `arch/arm/mach-s5l8930/mach-s5l8930.c`, `drivers/pinctrl/pinctrl-apple-gpio.c` — iPad 1 platform, GPIO/pinctrl and interrupt tweaks. (`pinctrl-apple-gpio.c` is upstream Linux code by The Asahi Linux Contributors and Corellium LLC, modified here.)
+- `arch/arm/boot/dts/samsung/s5l8930-apple-k48.dts` — iPad 1 (`k48`) DTB, including the platform, GPIO/buttons, USB and hardware nodes present in the released DTB.
+- `arch/arm/mach-s5l8930/mach-s5l8930.c` — iPad 1 platform/clock-gate initialization used by the released kernel.
 - `drivers/gpio/gpio-s5l8930.c` and `drivers/gpio/{Kconfig,Makefile}` — iPad 1 GPIO/GPIOIC driver (`btn-work/gpio-s5l8930.c` in this repo is a copy of that driver).
 - `drivers/phy/samsung/phy-s5l8702-usb2.c` and `drivers/usb/dwc2/{core.c,core.h,core_intr.c,drd.c,hcd.c,hcd_intr.c,params.c,platform.c}` — A4 USB PHY/DWC2 host/OTG and PMU `VLDO_6` power sequencing needed for the Camera Connection Kit and USB rootfs.
-- `drivers/spi/spi-s5l8930.c`, `drivers/input/touchscreen/bcm5974-spi.c` and experimental `drivers/input/touchscreen/apple-z2.c` / `apple_z2.c` work — SPI1 + Zephyr-2/BCM5974 touch bring-up. Touch remains experimental and is not part of the working desktop functionality.
 - Kernel configuration and build changes used to produce `zImage-k48-6.17` with the appended `k48` DTB.
+
+**Corresponding source included in this repository:** see [`kernel/`](kernel/):
+
+- [`kernel/linux-6.17-ipad1g.patch`](kernel/linux-6.17-ipad1g.patch) — the complete patch against upstream `8e79d535d2068ae9b9475d2e6850a6edd67fad5b` for the non-touch kernel changes above.
+- [`kernel/config-6.17-ipad1g`](kernel/config-6.17-ipad1g) — release kernel configuration (the build-host initramfs path is cleared; set `CONFIG_INITRAMFS_SOURCE` to your generated initramfs).
+- [`kernel/initramfs-init`](kernel/initramfs-init) — the `/init` script embedded in the release `zImage`.
+- [`kernel/pmu_i2c_probe/`](kernel/pmu_i2c_probe/) — GPL-2.0 source for the `pmu_i2c_probe.ko` module embedded in the release initramfs.
+- [`kernel/README.md`](kernel/README.md) — build instructions and the list of excluded experimental touch code.
+
+**Excluded experimental touch code:** the Zephyr-2 / BCM5974 / GRAPE touch stack is not included in this repository or in the release assets. This covers `drivers/input/touchscreen/bcm5974-spi.c` (which also contained a device-specific calibration blob), `drivers/input/touchscreen/apple-z2.c`, the experimental modifications to `apple_z2.c` / touchscreen Kconfig/Makefile, `drivers/spi/spi-s5l8930.c`, `drivers/pinctrl/pinctrl-apple-gpio.c`, Project-Cascadia-derived material, and Zephyr-2 touch protocol code. Those modules were not embedded in `zImage-k48-6.17`; the release initramfs contains only `gpio-s5l8930.ko` and `pmu_i2c_probe.ko`.
 
 ### Third-party components and licenses
 
 | Component | Upstream / author | License | How it is used / modified here |
 |---|---|---|---|
-| **Linux 6.17 kernel base** | [`archeYR/linux`](https://github.com/archeYR/linux) `apple-n90` @ `8e79d535d2` by Adam Slabon; based on Linux `6.17-rc1`, [`scintill/linux`](https://github.com/scintill/linux), [`freemyipod/linux`](https://github.com/freemyipod/linux) | `GPL-2.0-only` | **Modified** with the iPad 1 `k48` DTB, PMU/USB/PHY, GPIO/SPI and touch patches listed above; built into `zImage-k48-6.17`. |
+| **Linux 6.17 kernel base** | [`archeYR/linux`](https://github.com/archeYR/linux) `apple-n90` @ `8e79d535d2` by Adam Slabon; based on Linux `6.17-rc1`, [`scintill/linux`](https://github.com/scintill/linux), [`freemyipod/linux`](https://github.com/freemyipod/linux) | `GPL-2.0-only` | **Modified** with the iPad 1 `k48` DTB, platform, GPIO and PMU/USB/PHY patches listed above; built into `zImage-k48-6.17`. The corresponding patch, config, initramfs init and embedded-module source are included under [`kernel/`](kernel/). |
 | **OpeniBoot** | [`iDroid-Project/openiBoot`](https://github.com/iDroid-Project/openiBoot) — David Wang (planetbeing) and contributors; upstream base commit `866562fdb1cfd019bcd77885c80fbf0af65d5c15` | `GPL-3.0` (upstream `LICENSE.txt`) | **Modified** for A4/S5L8930 RAM-only boot: build/ABI fixes, relocation and clock/MMU/framebuffer-handoff changes, USB ACM console, and the `bootmem` command. Release binary `ipad_1g_openiboot.bin` is built from the patched tree. |
 | **Syringe / `loadibec`** | [`iDroid-Project/syringe`](https://github.com/iDroid-Project/syringe), fork of `ricky26/syringe` / GreenPois0n Syringe — Chronic-Dev Team, Joshua Hill, Ricky Taylor and contributors | `GPL-3.0-or-later` (Syringe/`libpois0n` source headers); bundled `curl` is the curl license and bundled `zlib` is Zlib | Built separately by the user as a host tool from upstream; **no source modifications** by this project and not redistributed here. |
 | **OiBC / `oibc`** | [`iDroid-Project/OiBC`](https://github.com/iDroid-Project/OiBC) — Yiduo Wang, Ricky Taylor, Liam McLoughlin; `loadibec.c` reverse engineering courtesy of c1de0x et al. of the iPhone Dev Team | `GPL-3.0-or-later` per `oibc.c` source header (repo has no separate `LICENSE` file; `loadibec.c` carries no license header) | Built separately by the user as a host client. **Modified only at build time** with the two documented fixes (`-D_GNU_SOURCE`, `<readline/history.h>`); not redistributed here. |
-| **Project-Cascadia touch stack** | [`rzxvx/Project-Cascadia`](https://github.com/rzxvx/Project-Cascadia) — `apple-z2.c` copyright Corellium LLC, based on `surface3_spi.c` copyright Red Hat Inc.; `z2-boot.c` from Project-Cascadia | `GPL-2.0` (repo `LICENSE`; `apple-z2.c` GPL-2.0-compatible) | **Adapted/modified** for experimental local iPad 1 touch work and used as a reference for `z2-boot`. Not included in this repository and not enabled in the released desktop. |
-| **Zephyr-2 / BCM5974 protocol references** | iPhone/iPad Linux ports by Yiduo Wang, Patrick Wildt, Ricky Taylor; openiBoot `plat-s5l8900/multitouch-z2.c` and `plat-a4/spi.c` | `GPL-2.0-only` / `GPL-3.0` respectively | Protocol, register and timing reference for this project's `bcm5974-spi.c` and `spi-s5l8930.c` drivers (`GPL-2.0-only`). Experimental touch work; not enabled in the released desktop. |
+| **Project-Cascadia touch stack** | [`rzxvx/Project-Cascadia`](https://github.com/rzxvx/Project-Cascadia) — `apple-z2.c` copyright Corellium LLC, based on `surface3_spi.c` copyright Red Hat Inc.; `z2-boot.c` from Project-Cascadia | `GPL-2.0` (repo `LICENSE`; `apple-z2.c` GPL-2.0-compatible) | Used only during local experimental touch bring-up; **no Cascadia-derived material is included in this repository or in the release assets**. |
+| **Zephyr-2 / BCM5974 protocol references** | iPhone/iPad Linux ports by Yiduo Wang, Patrick Wildt, Ricky Taylor; openiBoot `plat-s5l8900/multitouch-z2.c` and `plat-a4/spi.c` | `GPL-2.0-only` / `GPL-3.0` respectively | Protocol, register and timing reference for the experimental touch work. Those touch drivers (`bcm5974-spi.c`, `apple-z2.c`, `spi-s5l8930.c`, `pinctrl-apple-gpio.c` changes) are **excluded** from this repository and from the kernel patch; not enabled in the release. |
 | **Alpine Linux 3.25.1 rootfs** | [Alpine Linux](https://alpinelinux.org/) and Alpine package maintainers | Per-package licenses below (232 packages; `gdk-pixbuf` runtime overridden with `2.42.12` from Alpine 3.22) | Used as-is to build `ipad1-rootfs-alpine325.tar.gz`; custom desktop scripts/configs and daemons added (listed below). |
 
 ### Host-side build dependencies (not redistributed)
@@ -507,7 +516,10 @@ These are the main user-visible components in `ipad1-rootfs-alpine325.tar.gz`. L
 
 | Material | License / status | Notes |
 |---|---|---|
-| `btn-work/gpio-s5l8930.c` | `GPL-2.0-only` | Kernel GPIO/GPIOIC driver based on S5L8930 register maps from OpeniBoot; not derived from Asahi Linux code. |
+| `btn-work/gpio-s5l8930.c` | `GPL-2.0-only` | Kernel GPIO/GPIOIC driver based on S5L8930 register maps from OpeniBoot; not derived from Asahi Linux code. Also included in `kernel/linux-6.17-ipad1g.patch`. |
+| `kernel/linux-6.17-ipad1g.patch`, `kernel/config-6.17-ipad1g`, `kernel/initramfs-init` | `GPL-2.0-only` (kernel patch/config; init script project-authored MIT) | Full non-touch kernel patch against the upstream base commit, release configuration, and embedded initramfs `/init` script. |
+| `kernel/pmu_i2c_probe/` | `GPL-2.0` (`GPL-2.0-only` in SPDX terms) | S5L8930 I2C0 D1815 PMU probe / `VLDO_6` power-enable module embedded in the release `zImage` initramfs, with its external-module `Makefile`. |
+| `kernel/README.md` | Project documentation | Build instructions and the list of excluded experimental touch code. |
 | `desktop-work/ipad1-buttond.c`, `desktop-work/ipad1-desktopd.c` | `MIT` | Physical-button daemon and wallpaper/metrics daemon. |
 | `desktop-work/` configs, startup scripts, wallpaper | `MIT` | Openbox, tint2, PCManFM/LibFM, desktop entries and wallpaper. |
 | `handoff_617_run.py` | `MIT` | Linux-native handoff automation: runs `loadibec`/`oibc` locally over USB and a PTY; no SSH or embedded credentials. |
@@ -515,4 +527,4 @@ These are the main user-visible components in `ipad1-rootfs-alpine325.tar.gz`. L
 
 ### Source availability note
 
-`zImage-k48-6.17` and `ipad_1g_openiboot.bin` are compiled binaries containing GPL-licensed code. Their upstream repositories and the modifications made by this project are identified above; the Alpine rootfs retains the packages' license/copyright files. If you redistribute these binaries, keep the corresponding source and notices available as required by `GPL-2.0-only`, `GPL-3.0` and the other upstream licenses.
+`zImage-k48-6.17` and `ipad_1g_openiboot.bin` are compiled binaries containing GPL-licensed code. The corresponding modified Linux kernel source, release config, initramfs init script and embedded PMU module source are included under [`kernel/`](kernel/); the GPIO module source is included at `btn-work/gpio-s5l8930.c`. Their upstream repositories and the modifications made by this project are identified above; the Alpine rootfs retains the packages' license/copyright files. If you redistribute these binaries, keep the corresponding source and notices available as required by `GPL-2.0-only`, `GPL-3.0` and the other upstream licenses. Experimental Zephyr-2/BCM5974/Cascadia touch code is excluded from the repository and is not part of the release assets.

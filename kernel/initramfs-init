@@ -1,0 +1,87 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /tmp /run /mnt
+mount -t devpts devpts /dev/pts
+
+echo "=== iPad1 initramfs: enabling USB accessory port power (PMU VLDO_6) ==="
+if [ -f /lib/modules/6.17.0-rc1+/pmu_i2c_probe.ko ]; then
+    insmod /lib/modules/6.17.0-rc1+/pmu_i2c_probe.ko || echo "WARNING: pmu_i2c_probe insmod failed"
+else
+    echo "WARNING: pmu_i2c_probe.ko missing"
+fi
+
+echo "=== iPad1 initramfs: loading GPIO button driver ==="
+if [ -f /lib/modules/6.17.0-rc1+/gpio-s5l8930.ko ]; then
+    insmod /lib/modules/6.17.0-rc1+/gpio-s5l8930.ko || echo "WARNING: gpio-s5l8930 insmod failed"
+else
+    echo "WARNING: gpio-s5l8930.ko missing"
+fi
+
+echo "=== iPad1 initramfs: forcing USB host role ==="
+for r in /sys/class/usb_role/*/role; do
+    [ -e "$r" ] || continue
+    echo host > "$r" 2>/dev/null
+    echo "usb role=$(cat "$r" 2>/dev/null) ($r)"
+done
+
+echo "=== iPad1 initramfs: waiting for USB rootfs /dev/sda1 ==="
+i=0
+while [ ! -b /dev/sda1 ] && [ "$i" -lt 300 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+
+if [ -b /dev/sda1 ]; then
+    echo "USB rootfs /dev/sda1 found, mounting ext4..."
+    if mount -n -t ext4 -o rw /dev/sda1 /mnt; then
+        bootlog() {
+            echo "IPAD1-INIT: $*" > /dev/console
+            echo "$*" >> /mnt/ipad1-bootlog.txt 2>/dev/null
+            sync
+        }
+        echo "=== iPad1 initramfs bootlog ===" > /mnt/ipad1-bootlog.txt 2>/dev/null
+        sync
+        bootlog "ext4 mounted rw at /mnt (mount returned)"
+        bootlog "checking /mnt/sbin/init"
+        ls -la /mnt /mnt/sbin >> /mnt/ipad1-bootlog.txt 2>&1
+        sync
+        if [ ! -x /mnt/sbin/init ]; then
+            bootlog "ERROR: /mnt/sbin/init missing or not executable"
+            ls -la /mnt /mnt/sbin
+            echo "(staying in initramfs shell)"
+            exec sh -i
+        fi
+        bootlog "/mnt/sbin/init found executable"
+        mkdir -p /mnt/proc /mnt/sys /mnt/dev
+        bootlog "moving /proc /sys /dev into /mnt"
+        if mount --move /proc /mnt/proc 2>/dev/null || mount -o move /proc /mnt/proc 2>/dev/null; then
+            bootlog "moved /proc -> /mnt/proc"
+        else
+            bootlog "WARNING: move /proc failed"
+        fi
+        if mount --move /sys /mnt/sys 2>/dev/null || mount -o move /sys /mnt/sys 2>/dev/null; then
+            bootlog "moved /sys -> /mnt/sys"
+        else
+            bootlog "WARNING: move /sys failed"
+        fi
+        if mount --move /dev /mnt/dev 2>/dev/null || mount -o move /dev /mnt/dev 2>/dev/null; then
+            bootlog "moved /dev -> /mnt/dev"
+        else
+            bootlog "WARNING: move /dev failed"
+        fi
+        bootlog "exec switch_root /mnt /sbin/init"
+        exec switch_root /mnt /sbin/init
+        bootlog "ERROR: switch_root failed ($?)"
+    else
+        echo "ERROR: mount ext4 /dev/sda1 failed"
+    fi
+else
+    echo "ERROR: /dev/sda1 not found after 60s"
+fi
+
+echo "=== iPad1 initramfs: emergency shell on console ==="
+exec sh -i
