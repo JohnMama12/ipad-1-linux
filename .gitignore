@@ -9,6 +9,9 @@
 !.gitignore
 !README.md
 
+# Allow the Linux-native boot handoff helper
+!handoff_617_run.py
+
 # Allow core kernel GPIO driver (GPL-2.0-only)
 !btn-work/
 btn-work/*
