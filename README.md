@@ -100,7 +100,7 @@ sudo apt update
 sudo apt install -y git build-essential binutils-arm-none-eabi \
   libusb-1.0-0-dev libcurl4-openssl-dev zlib1g-dev libreadline-dev
 
-# 1) Syringe's loadibec
+# 1. Syringe's loadibec
 git clone https://github.com/iDroid-Project/syringe.git
 cd syringe
 make -C syringe ARMAS=arm-none-eabi-as ARMOBJCOPY=arm-none-eabi-objcopy CFLAGS=-std=gnu11
@@ -108,7 +108,7 @@ make -C utilities loadibec ARMAS=arm-none-eabi-as ARMOBJCOPY=arm-none-eabi-objco
 # Built: ./utilities/loadibec
 cd ..
 
-# 2) OiBC's oibc
+# 2. OiBC's oibc
 git clone https://github.com/iDroid-Project/OiBC.git
 cd OiBC
 # Two small fixes needed with current GCC:
@@ -124,6 +124,7 @@ Download the assets from the repository's **GitHub Releases** page:
 - `ipad_1g_openiboot.bin` — custom patched OpeniBoot (derived from `iDroid-Project/openiBoot`, GPL-3.0) loaded by `loadibec`
 - `zImage-k48-6.17` — Linux 6.17 kernel built from the upstream [`archeYR/linux`](https://github.com/archeYR/linux) `apple-n90` tree (commit `8e79d535d2068ae9b9475d2e6850a6edd67fad5b`) plus this project's iPad 1 patches, with the `k48` DTB appended; uploaded by `oibc` to `0x44100000` (low alias `0x04100000`)
 - `payload_jump.bin` — 48-byte OpeniBoot handoff trampoline; uploaded by `oibc` to `0x44000000`. It paints the framebuffer magenta and jumps to `zImage` at `0x04100000`. It is **not** part of pwnDFU and **not** part of the kernel.
+*Note:*
 - `ipad1-rootfs-alpine325.tar.gz` — Alpine 3.25.1 root filesystem archive (ships license texts under `/usr/share/licenses/ipad1/`)
 - `rootfs-corresponding-sources.tar.gz` — exact corresponding sources for all GPL/LGPL rootfs packages, APKBUILDs/patches, gdk-pixbuf 2.42.12 sources, and project rootfs sources
 - `initramfs-corresponding-sources.tar.gz` — exact BusyBox 1.38.0-r13 source/config/patches, musl 1.2.6-r7, module sources, and initramfs assembly script for the initramfs embedded in `zImage-k48-6.17`
@@ -132,39 +133,66 @@ Download the assets from the repository's **GitHub Releases** page:
 - `SHA256SUMS.txt` — SHA-256 checksums for the release files
 
 ### Step 3: Prepare the Flash Drive
-Write the downloaded rootfs to your USB flash drive as an `ext4` partition labeled `ipad1-rootfs`.
+Write the downloaded rootfs to your USB flash drive as an `ext4` partition labeled `ipad1-rootfs`:
+```sh
+# 1. List drives and find your flash drive
+lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS
 
-### Step 4: Enter DFU Mode, Load OpeniBoot via `loadibec`, and Boot Linux
+# 2. Replace sdX with your flash drive (whole disk, no number)
+DISK=/dev/sdX
+
+# 3. Check it's the right one (everything on it will be erased)
+#    If any partitions are mounted, sudo umount them first
+lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS "$DISK"
+
+# 4. Wipe old signatures
+sudo wipefs -a "$DISK"
+
+# 5. Create one partition filling the drive
+sudo parted -s "$DISK" mklabel msdos mkpart primary ext4 1MiB 100%
+
+# 6. Reread the partition table
+sudo partprobe "$DISK"
+sudo udevadm settle
+
+# 7. Format as ext4
+sudo mkfs.ext4 -F -L ipad1-rootfs "${DISK}1"
+
+# 8. Mount it
+sudo mkdir -p /mnt/ipad1-rootfs
+sudo mount "${DISK}1" /mnt/ipad1-rootfs
+
+# 9. Confirm it's mounted (if this prints nothing, stop)
+findmnt /mnt/ipad1-rootfs
+
+# 10. Extract (add release/ before the filename if it's in that folder)
+sudo tar --numeric-owner -xpf ipad1-rootfs-alpine325.tar.gz \
+  -C /mnt/ipad1-rootfs
+
+# 11. Flush writes and unmount
+sync
+sudo umount /mnt/ipad1-rootfs
+```
+
+### Step 4: Enter DFU Mode and Boot Linux with the Handoff Script
 1. Connect the iPad to your Linux host PC with the 30-pin cable.
 2. Put the iPad into **DFU mode**:
    - Press and hold **Power + Home** for **10 seconds**.
    - Release **Power**, and keep holding **Home** for another **10 seconds**.
    - Verify with `lsusb` that the host sees DFU mode (`05ac:1227`).
-   - *Troubleshooting:* If the screen fails to show a white screen after a few seconds or suddenly starts booting normally (**Apple logo**), press and hold **Power + Home** until the screen powers off completely (it may take a couple of tries if the Apple logo keeps appearing). Wait a couple of seconds, then try entering DFU mode again.
-3. Run Syringe's `loadibec` to exploit DFU and load OpeniBoot (from the directory containing the `syringe/` and `OiBC/` clones):
+   - *Troubleshooting:* If the iPad starts booting normally (**Apple logo**) instead, press and hold **Power + Home** until the screen powers off completely (this may take a couple of tries). Wait a couple of seconds, then try entering DFU mode again.
+3. From the directory containing the release files and the `syringe/` and `OiBC/` clones, run [`handoff_617_run.py`](handoff_617_run.py):
    ```sh
-   sudo ./syringe/utilities/loadibec ./ipad_1g_openiboot.bin
+   sudo python3 handoff_617_run.py
    ```
-   You should see `limera1n compatible device detected, injecting limera1n.` followed by iBSS upload and `Uploaded Successfully.` (The host needs internet access so `loadibec` can fetch the matching iBSS image from Apple's servers.) When OpeniBoot boots, `lsusb` will show `0525:1280` instead of `05ac:1227`.
-4. With OpeniBoot running, launch OiBC and upload the kernel and handoff trampoline:
-   ```sh
-   sudo ./OiBC/oibc
-   ```
-   At the OiBC prompt, run these commands one at a time (use paths to the downloaded files if they are not in the current directory):
-   ```
-   !zImage-k48-6.17@0x44100000
-   !payload_jump.bin@0x44000000
-   bootmem 0x44000000 3593 console=tty0 fbcon=map:0 loglevel=8 panic=0 root=/dev/sda1 rootwait rootfstype=ext4
-   ```
-5. You will know **Linux has started booting** when the framebuffer turns magenta and kernel console messages begin (the Linux console with Tux in the upper-left corner).
+   The script loads OpeniBoot, uploads the kernel and handoff trampoline, and boots Linux. The host needs internet access so `loadibec` can fetch the matching iBSS image from Apple's servers.
 
-> **Optional automation:** from the directory containing the release files and the `syringe/` and `OiBC/` clones, this repository's [`handoff_617_run.py`](handoff_617_run.py) automates steps 3–5 of this procedure locally on Linux:
-> ```sh
-> sudo python3 handoff_617_run.py
-> # or, if OpeniBoot is already running:
-> sudo python3 handoff_617_run.py --use-running
-> ```
-> Use `--help` to override the `loadibec`, `oibc`, OpeniBoot, kernel, or payload paths.
+   If OpeniBoot is already running (`lsusb` shows `0525:1280`), skip DFU mode and run:
+   ```sh
+   sudo python3 handoff_617_run.py --use-running
+   ```
+   Use `--help` to override the `loadibec`, `oibc`, OpeniBoot, kernel, or payload paths.
+4. You will know **Linux has started booting** when the framebuffer turns magenta and kernel console messages begin (the Linux console with Tux in the upper-left corner).
 
 ### Step 5: Plug In the Camera Connection Kit & Boot to Desktop
 1. Once you see the **Linux console with Tux in the upper-left corner**, unplug the host cable and plug in the **Camera Connection Kit** with the rootfs USB flash drive inserted.
