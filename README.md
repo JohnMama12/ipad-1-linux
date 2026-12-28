@@ -124,8 +124,12 @@ Download the assets from the repository's **GitHub Releases** page:
 - `ipad_1g_openiboot.bin` — custom patched OpeniBoot (derived from `iDroid-Project/openiBoot`, GPL-3.0) loaded by `loadibec`
 - `zImage-k48-6.17` — Linux 6.17 kernel built from the upstream [`archeYR/linux`](https://github.com/archeYR/linux) `apple-n90` tree (commit `8e79d535d2068ae9b9475d2e6850a6edd67fad5b`) plus this project's iPad 1 patches, with the `k48` DTB appended; uploaded by `oibc` to `0x44100000` (low alias `0x04100000`)
 - `payload_jump.bin` — 48-byte OpeniBoot handoff trampoline; uploaded by `oibc` to `0x44000000`. It paints the framebuffer magenta and jumps to `zImage` at `0x04100000`. It is **not** part of pwnDFU and **not** part of the kernel.
-- `ipad1-rootfs-alpine325.tar.gz` — Alpine 3.25.1 root filesystem archive
-- `SHA256SUMS.txt` — SHA-256 checksums for the files above
+- `ipad1-rootfs-alpine325.tar.gz` — Alpine 3.25.1 root filesystem archive (ships license texts under `/usr/share/licenses/ipad1/`)
+- `rootfs-corresponding-sources.tar.gz` — exact corresponding sources for all GPL/LGPL rootfs packages, APKBUILDs/patches, gdk-pixbuf 2.42.12 sources, and project rootfs sources
+- `initramfs-corresponding-sources.tar.gz` — exact BusyBox 1.38.0-r13 source/config/patches, musl 1.2.6-r7, module sources, and initramfs assembly script for the initramfs embedded in `zImage-k48-6.17`
+- `openiboot-ipad1.patch` / `openiboot-ipad1-patched-tree.tar.gz` — full OpeniBoot diff and patched tree with build scripts and dated modification notice
+- `LICENSE.*.txt` — GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0 and MIT license texts
+- `SHA256SUMS.txt` — SHA-256 checksums for the release files
 
 ### Step 3: Prepare the Flash Drive
 Write the downloaded rootfs to your USB flash drive as an `ext4` partition labeled `ipad1-rootfs`.
@@ -270,7 +274,7 @@ These are the main user-visible components in `ipad1-rootfs-alpine325.tar.gz`. L
 | `sudo` | 1.9.17_p2-r4 | `custom ISC` |
 | `gdk-pixbuf` | 2.42.12 runtime files from Alpine 3.22 (3.25 package metadata: 2.44.8-r0) | `LGPL-2.1-or-later` |
 
-> **Full Alpine package manifest:** the release rootfs contains 232 APK packages. The complete package/license list from `/lib/apk/db/installed` is included below; each package also retains its own copyright and license files inside the Linux rootfs. Corresponding sources are available from the Alpine aports tree and the upstream project URLs recorded in the APK database. `scripts/build-rootfs.sh` replaces `gdk-pixbuf`'s runtime library/loaders with `2.42.12` from Alpine 3.22 to avoid the `glycin` loader on low-RAM hardware (license remains `LGPL-2.1-or-later`).
+> **Full Alpine package manifest:** the release rootfs contains 232 APK packages. The complete package/license list from `/lib/apk/db/installed` is included below. **Note:** Alpine's APK packages themselves omit per-package copyright/license files, so those per-package files are not present in `ipad1-rootfs-alpine325.tar.gz`; the rootfs tarball now ships the project-level license texts under `/usr/share/licenses/ipad1/` (`LICENSE.GPL-2.0.txt`, `LICENSE.GPL-3.0.txt`, `LICENSE.LGPL-2.1.txt`, `LICENSE.LGPL-3.0.txt`, `LICENSE.MIT.txt`). Exact corresponding sources for all GPL/LGPL packages are hosted next to the rootfs tarball as `rootfs-corresponding-sources.tar.gz` (see [Source availability](#source-availability-and-license-texts)); `scripts/build-rootfs.sh` documents the rootfs assembly and installs the license texts and custom PNG loader. The script replaces `gdk-pixbuf`'s runtime library/loaders with `2.42.12` from Alpine 3.22 to avoid the `glycin` loader on low-RAM hardware (license remains `LGPL-2.1-or-later`).
 
 <details>
 <summary><strong>Complete Alpine package manifest (232 packages)</strong></summary>
@@ -525,6 +529,106 @@ These are the main user-visible components in `ipad1-rootfs-alpine325.tar.gz`. L
 | `handoff_617_run.py` | `MIT` | Linux-native handoff automation: runs `loadibec`/`oibc` locally over USB and a PTY; no SSH or embedded credentials. |
 | `docs/`, `scripts/build-rootfs.sh`, `payload_jump.bin`, `SHA256SUMS.txt` | Project-authored | Boot/DFU documentation, QEMU desktop screenshots, reproducible rootfs builder, 48-byte OpeniBoot handoff trampoline and checksum manifest; no third-party code except the referenced/credited components above. |
 
-### Source availability note
+### Source availability and license texts
 
-`zImage-k48-6.17` and `ipad_1g_openiboot.bin` are compiled binaries containing GPL-licensed code. The corresponding modified Linux kernel source, release config, initramfs init script and embedded PMU module source are included under [`kernel/`](kernel/); the GPIO module source is included at `btn-work/gpio-s5l8930.c`. Their upstream repositories and the modifications made by this project are identified above; the Alpine rootfs retains the packages' license/copyright files. If you redistribute these binaries, keep the corresponding source and notices available as required by `GPL-2.0-only`, `GPL-3.0` and the other upstream licenses. Experimental Zephyr-2/BCM5974/Cascadia touch code is excluded from the repository and is not part of the release assets.
+All GPL/LGPL corresponding sources are hosted next to the release binaries
+in the release assets (and mirrored under `release/` in the local workspace),
+not merely linked to third-party sites.
+
+**License texts (real copyright holder: JohnMama12, 2026):**
+
+- [`LICENSE.GPL-2.0.txt`](LICENSE.GPL-2.0.txt) - GNU GPL v2.0 (Linux kernel,
+  lead modules and GPL-2.0 Alpine packages).
+- [`LICENSE.GPL-3.0.txt`](LICENSE.GPL-3.0.txt) - GNU GPL v3.0 (OpeniBoot and
+  GPL-3.0 packages/tools).
+- [`LICENSE.LGPL-2.1.txt`](LICENSE.LGPL-2.1.txt) -
+  [`LICENSE.LGPL-3.0.txt`](LICENSE.LGPL-3.0.txt) - GNU LGPL texts for LGPL
+  components in the Alpine rootfs.
+- [`LICENSE.MIT.txt`](LICENSE.MIT.txt) - MIT license for project-authored
+  code and MIT-licensed components, with the project copyright notice
+  (`Copyright (c) 2026 JohnMama12`).
+
+These texts are shipped in the repository, next to the release binaries, and
+inside `ipad1-rootfs-alpine325.tar.gz` under
+`/usr/share/licenses/ipad1/`. `scripts/build-rootfs.sh` installs them.
+
+**OpeniBoot (GPL-3.0, modified):**
+
+- Upstream: [`iDroid-Project/openiBoot`](https://github.com/iDroid-Project/openiBoot)
+  at base commit `866562fdb1cfd019bcd77885c80fbf0af65d5c15`.
+- Full authoritative diff against that commit:
+  [`sources/openiboot-ipad1.patch`](sources/openiboot-ipad1.patch) - includes
+  the 23 modified tracked files, new `plat-a4/diagtext.c`,
+  `plat-a4/touchprobe.c`, and the dated `MODIFICATION-NOTICE.txt`.
+- Complete patched source tree (including all top-level build/helper `*.py`
+  scripts, `LICENSE.txt` and `MODIFICATION-NOTICE.txt`):
+  [`sources/openiboot-ipad1-patched-tree.tar.gz`](sources/openiboot-ipad1-patched-tree.tar.gz).
+- Dated modification notice: modifications by JohnMama12 dated
+  2026-11-10 through 2026-12-24 (last source change 2026-12-24; release
+  `ipad_1g_openiboot.bin` built 2026-12-24). Build on the build box with
+  `arm-none-eabi-gcc 14.2.1`, `scons 4.8.1`:
+  `CROSS=arm-none-eabi- scons iPad1G` (the patched tree contains the exact
+  build helper scripts). The binary reports
+  `openiboot 0.3 commit 866562f for iPad 1G`.
+- Release copies: `openiboot-ipad1.patch` and
+  `openiboot-ipad1-patched-tree.tar.gz` next to the binaries.
+
+**Linux kernel and initramfs (GPL-2.0 / MIT):**
+
+- [`kernel/linux-6.17-ipad1g.patch`](kernel/linux-6.17-ipad1g.patch) -
+  complete non-touch kernel patch against `archeYR/linux` commit
+  `8e79d535d2068ae9b9475d2e6850a6edd67fad5b`.
+- [`kernel/config-6.17-ipad1g`](kernel/config-6.17-ipad1g) - release config.
+- [`kernel/initramfs-init`](kernel/initramfs-init) - embedded `/init` script.
+- [`kernel/pmu_i2c_probe/`](kernel/pmu_i2c_probe/) - PMU probe module source
+  and `Makefile`; GPIO module source is
+  [`btn-work/gpio-s5l8930.c`](btn-work/gpio-s5l8930.c) (also in the kernel
+  patch).
+- [`kernel/README.md`](kernel/README.md) - kernel/initramfs build notes.
+- [`build-tiny-initramfs.sh`](build-tiny-initramfs.sh) - exact initramfs
+  assembly script used for the release (BusyBox 1.38.0-r13 + musl 1.2.6-r7 +
+  `gpio-s5l8930.ko` + `pmu_i2c_probe.ko` + `/init`).
+- Initramfs corresponding-source bundle hosted next to the release binaries as
+  `initramfs-corresponding-sources.tar.gz` (also
+  [`sources/initramfs-corresponding-sources.tar.gz`](sources/initramfs-corresponding-sources.tar.gz)):
+  exact Alpine 3.25.1 `main/busybox` APKBUILD/patches/`busyboxconfig` and
+  upstream `busybox-1.38.0.tar.bz2`; exact `main/musl` APKBUILD/patches and
+  `musl-1.2.6.tar.gz`; module sources; `initramfs-init`; assembly script;
+  licenses; and the exact `initramfs-tiny.cpio.gz` checksum/file list
+  (1,099,860 bytes, SHA-256
+  `75bec82b92f6559eb264ef828011d795c3989d85c9a9cc153edd532458635313`).
+
+**Alpine Linux rootfs (232 packages, 105 GPL/LGPL package entries from 71 origins):**
+
+- Hosted next to `ipad1-rootfs-alpine325.tar.gz` as
+  `rootfs-corresponding-sources.tar.gz` (also mirrored in local `release/`).
+- Contains the exact Alpine aports APKBUILD, patches and auxiliary files for
+  all 71 GPL/LGPL package origins from Alpine aports commit
+  `62d3348bd861a4c1b712799a830d485b33657803` (`aports-3.25.1/{main,community}`),
+  plus the full aports snapshot tarballs for provenance.
+- Includes the older pinned `gdk-pixbuf 2.42.12-r1` (`main/gdk-pixbuf` from
+  Alpine aports 3.22-stable commit
+  `d77ed6bacf6fda6eba739ba0b578b5a769c6b385`) APKBUILD/patches and upstream
+  `gdk-pixbuf-2.42.12.tar.xz`; the runtime gdk-pixbuf library/loaders in the
+  rootfs are overridden with 2.42.12 from Alpine 3.22 to avoid the `glycin`
+  loader on low-RAM hardware (license remains `LGPL-2.1-or-later`).
+- Contains all 78 upstream source archives referenced by those APKBUILDs;
+  all 310 `sha512sums` entries in the included APKBUILDs were verified
+  against the bundled files.
+- Also includes `rootfs-installed.txt` (exact installed APK database with
+  versions/licenses), `MANIFEST.tsv`, project-authored rootfs sources under
+  `project/desktop-work/` (including the custom PNG loader), license texts,
+  and `SHA256SUMS`. The rootfs tarball itself ships the project-level license
+  texts under `/usr/share/licenses/ipad1/`, but not per-package license files
+  because Alpine APK packages omit them; package license metadata is in
+  `rootfs-installed.txt`.
+- `scripts/build-rootfs.sh` documents and automates the rootfs assembly,
+  including gdk-pixbuf 2.42.12 override, custom PNG loader build/install,
+  license installation, and tarball packaging.
+
+If you redistribute these binaries, keep the corresponding source bundles,
+license texts, and dated modification notices available together with the
+binaries as required by `GPL-2.0-only`, `GPL-3.0`, `LGPL-2.1`, `LGPL-3.0`,
+`MIT` and the other upstream licenses. Experimental
+Zephyr-2/BCM5974/Cascadia touch code is excluded from the repository and is
+not part of the release assets.

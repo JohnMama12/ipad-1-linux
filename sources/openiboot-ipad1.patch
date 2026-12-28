@@ -1,0 +1,2229 @@
+diff --git a/MODIFICATION-NOTICE.txt b/MODIFICATION-NOTICE.txt
+new file mode 100644
+index 0000000..e351a7e
+--- /dev/null
++++ b/MODIFICATION-NOTICE.txt
+@@ -0,0 +1,112 @@
++OpeniBoot iPad 1G (A4/S5L8930) modification notice
++===================================================
++
++Upstream project: https://github.com/iDroid-Project/openiBoot
++Upstream base commit: 866562fdb1cfd019bcd77885c80fbf0af65d5c15
++Upstream license: GNU General Public License version 3 (see LICENSE.txt)
++
++Modifications by: JohnMama12 (https://github.com/JohnMama12/ipad1-linux)
++Modification dates: 2026-11-10 through 2026-12-24 (last source change 2026-12-24)
++Release binary ipad_1g_openiboot.bin built: 2026-12-24
++
++The patched OpeniBoot source in this archive is distributed under the
++GNU General Public License version 3 (GPL-3.0). The modifications are
++also available as a full diff against the upstream base commit in
++openiboot-ipad1.patch alongside this archive.
++
++Modified upstream files:
++  - SConstruct
++  - actions.c
++  - arch-arm/arm.c
++  - arch-arm/asmhelpers.sx
++  - arch-arm/entry.sx
++  - includes/clock.h
++  - malloc.c
++  - mk8900image/SConscript
++  - mk8900image/mk8900image.c
++  - plat-a4/SConscript
++  - plat-a4/a4.c
++  - plat-a4/clock.c
++  - plat-a4/h2fmi.c
++  - plat-a4/iPad1G.SConscript
++  - plat-a4/includes/h2fmi.h
++  - plat-a4/mmu.c
++  - plat-a4/spi.c
++  - scons/ARMEnvironment.SConscript
++  - scons/Doxygen.SConscript
++  - scons/Git.SConscript
++  - scons/Module.SConscript
++  - tasks.c
++  - util.c
++
++Added source files:
++  - plat-a4/diagtext.c
++  - plat-a4/touchprobe.c
++
++Added build/helper scripts (top-level *.py):
++  - add_back_src2.py
++  - add_back_src.py
++  - add_fb_stubs.py
++  - add_final_stubs2.py
++  - add_final_stubs.py
++  - add_h2fmi.py
++  - add_h2fmi_stub.py
++  - add_hfs_to_plat3.py
++  - add_hfs_to_plat.py
++  - add_images_stubs.py
++  - add_sha1_syscfg_stb.py
++  - add_syscfg_stb.py
++  - add_syscfg_stub.py
++  - build_min_oib.py
++  - final_fix.py
++  - fix_all_fb_stubs.py
++  - fix_bootmem_dup.py
++  - fix_bootmem_func_dup.py
++  - fix_dma.py
++  - fix_fb_setdisplay.py
++  - fix_fb_stubs.py
++  - fix_git_scons.py
++  - fix_h2fmi.py
++  - fix_import2.py
++  - fix_import3.py
++  - fix_import.py
++  - fix_imports.py
++  - fix_link_flags_0.py
++  - fix_link_flags.py
++  - fix_quotes.py
++  - fix_sconstruct.py
++  - fix_text_addr_0.py
++  - fix_text_addr.py
++  - fix_version_final.py
++  - patch_base_src.py
++  - patch_oib_bootmem.py
++  - patch_oib_common.py
++  - patch_oib_cpu.py
++  - patch_oib_doxy2.py
++  - patch_oib_doxy.py
++  - patch_oib_export.py
++  - patch_oib_flags.py
++  - patch_oib_h2fmi.py
++  - patch_oib_libxpwn.py
++  - patch_oib_link.py
++  - patch_oib_nopie.py
++  - patch_oib_print.py
++  - patch_oib_scons.py
++  - patch_oib_strcat.py
++  - patch_oib_string_h.py
++  - remove_dup_h2fmi.py
++  - remove_h2fmi.py
++  - remove_hfs_from_base.py
++  - remove_version_config.py
++  - restore_hfs_aes.py
++  - restore_hfs_scons.py
++  - restore_mtd_ftl.py
++  - strip_images_framebuffer.py
++  - strip_more_src.py
++  - trim_actions.py
++  - write_ipad1g_scons.py
++
++Build toolchain used on the build box:
++  arm-none-eabi-gcc 14.2.1, scons 4.8.1
++Build command: CROSS=arm-none-eabi- scons iPad1G
++The resulting binary reports: openiboot 0.3 commit 866562f for iPad 1G
+diff --git a/SConstruct b/SConstruct
+index 749195d..fa00b00 100644
+--- a/SConstruct
++++ b/SConstruct
+@@ -25,7 +25,7 @@ env.Append(CPPDEFINES=[
+ 	'OPENIBOOT_VERSION='+version,
+ 	'OPENIBOOT_VERSION_BUILD='+GetGitCommit(),
+ 	])
+-env.Append(CPPFLAGS = ['-Wall', '-Werror', '-O2', '-Ttext=0x0'])
++env.Append(CPPFLAGS = ['-Wall', '-Wno-error', '-Os', '-fgnu89-inline', '-fcommon', '-Ttext=0x0', '-mno-unaligned-access', '-ffreestanding', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-fno-short-enums'])
+ Export('env')
+ 
+ def localize(env, ls):
+diff --git a/actions.c b/actions.c
+index 11057bf..80438d7 100644
+--- a/actions.c
++++ b/actions.c
+@@ -39,6 +39,8 @@
+ #include "pmu.h"
+ #include "platform.h"
+ #include "timer.h"
++#include <string.h>
++#include <string.h>
+ 
+ #define MACH_APPLE_IPHONE	1506
+ #ifndef MACH_ID
+@@ -453,26 +455,126 @@ static error_t load_multitouch_images()
+     return SUCCESS;
+ }
+ 
++#define LINUX_ATAG_BASE 0x03F00000
++#define LINUX_ZIMAGE_BASE 0x44000000
++#define LINUX_ZIMAGE_MAX 0x02000000
++#define LINUX_FB_BASE 0x4F700000
++#define LINUX_FB_WORDS 0x000C0000
++
++static void boot_paint(uint32_t color)
++{
++	volatile uint32_t *fb = (volatile uint32_t *)LINUX_FB_BASE;
++	uint32_t i;
++
++	for(i = 0; i < LINUX_FB_WORDS; i++)
++		fb[i] = color;
++
++	CleanAndInvalidateCPUDataCache();
++	DataSynchronizationBarrier();
++}
++
++static void boot_flush_range(uint32_t start, uint32_t end)
++{
++	uint32_t address;
++
++	for(address = start & ~0x3F; address < end; address += 0x40)
++		CleanAndInvalidateDataCacheLineMVA(address);
++
++	DataSynchronizationBarrier();
++}
++
++static void boot_copy_image(uint32_t destination, uint32_t source, uint32_t size)
++{
++	volatile uint32_t *dst = (volatile uint32_t *)destination;
++	volatile uint32_t *src = (volatile uint32_t *)source;
++	uint32_t words = (size + 3) / 4;
++	uint32_t i;
++
++	for(i = 0; i < words; i++)
++		dst[i] = src[i];
++
++	DataSynchronizationBarrier();
++}
++
++__attribute__((naked, noreturn)) void boot_linux_jump(uint32_t exec_at, uint32_t mach_type, uint32_t param_at)
++{
++	asm volatile(
++		"mov r4, r0\n"
++		"mov r0, #0\n"
++		"ldr sp, =0x03FF0000\n"
++		"mrc p15, 0, r3, c1, c0, 0\n"
++		"bic r3, r3, #0x1000\n"
++		"bic r3, r3, #0x4\n"
++		"bic r3, r3, #0x1\n"
++		"mcr p15, 0, r3, c1, c0, 0\n"
++		"dsb\n"
++		"isb\n"
++		/* No full-screen fill.  Non-overlapping blocks stay visible even
++		 * if the LCD is still scanning while writes drain. */
++		/* GREEN */
++		"ldr r5, =0x4F700000\n"
++		"ldr r6, =0xFF00FF00\n"
++		"mov.w r7, #0x4000\n"
++		"1:\n"
++		"str r6, [r5], #4\n"
++		"subs r7, r7, #1\n"
++		"bne 1b\n"
++		/* BLUE */
++		"ldr r5, =0x4F710000\n"
++		"ldr r6, =0xFF0000FF\n"
++		"mov.w r7, #0x4000\n"
++		"2:\n"
++		"str r6, [r5], #4\n"
++		"subs r7, r7, #1\n"
++		"bne 2b\n"
++		/* MAGENTA */
++		"ldr r5, =0x4F720000\n"
++		"ldr r6, =0xFFFF00FF\n"
++		"mov.w r7, #0x4000\n"
++		"3:\n"
++		"str r6, [r5], #4\n"
++		"subs r7, r7, #1\n"
++		"bne 3b\n"
++		/* WHITE */
++		"ldr r5, =0x4F730000\n"
++		"ldr r6, =0xFFFFFFFF\n"
++		"mov.w r7, #0x4000\n"
++		"4:\n"
++		"str r6, [r5], #4\n"
++		"subs r7, r7, #1\n"
++		"bne 4b\n"
++		"dsb sy\n"
++		"bx r4\n"
++	);
++}
++
+ void boot_linux(const char* args, uint32_t mach_type) {
+ 	uint32_t exec_at = (uint32_t) kernel;
+ 	uint32_t param_at = exec_at - 0x2000;
++	uint32_t image_size = kernelSize;
++	uint32_t jump_at = exec_at;
+ 	int i;
+ 
+-	if(exec_at > RAMStart)
+-		exec_at = (exec_at - RAMStart) + MemoryStart;
+-
+ 	load_multitouch_images();
+ 
+ 	setup_tags((struct atag*) param_at, args);
+ 
+ 	EnterCriticalSection();
+ 	exit_modules();
+-	platform_shutdown();
+ 
++	/* The framebuffer lives inside the cacheable RAM section.  Remap just
++	 * the visible framebuffer as Device/Strongly-ordered so the MMU-off
++	 * marker writes cannot be reordered behind later stages by the L2. */
++	mmu_map_section_range(LINUX_FB_BASE, LINUX_FB_BASE + 0x00300000,
++		LINUX_FB_BASE, FALSE, FALSE);
++	CleanAndInvalidateCPUDataCache();
++
++	/* Print and stage everything while the MMU is still on.  The old code
++	 * called bufferPrintf() after mmu_disable(), which faults on A4. */
+ 	bufferPrintf("Booting Linux (0x%08x)...\r\n", mach_type);
+ 
+-	/* FIXME: This overwrites openiboot! We make the semi-reasonable assumption
+-	 * that this function's own code doesn't reside in 0x0100-0x1100 */
++	/* BLUE: the C handoff path was reached and the cache flush works. */
++	boot_paint(0xFF0000FF);
+ 
+ 	if(ramdiskSize > 0 && ramdisk != (void*)INITRD_LOAD)
+ 	{
+@@ -481,18 +583,34 @@ void boot_linux(const char* args, uint32_t mach_type) {
+ 		}
+ 	}
+ 
++	/* Do NOT copy the ATAGs to 0x100: openiboot is linked at 0x0, so
++	 * 0x100..0x1100 contains live code (including the cache helpers).
++	 * Put them below the zImage and pass that physical address in r2. */
+ 	for(i = 0; i < (0x1000/sizeof(uint32_t)); i++) {
+-		((uint32_t*)0x100)[i] = ((uint32_t*)param_at)[i];
++		((uint32_t*)LINUX_ATAG_BASE)[i] = ((uint32_t*)param_at)[i];
+ 	}
+ 
+-	asm (	"MOV	R4, %0\n"
+-		"MOV	R0, #0\n"
+-		"MOV	R1, %1\n"
+-		"MOV	R2, %2\n"
+-		"BX	R4"
+-		:
+-		: "r"(exec_at), "r"(mach_type), "r"(0x100)
+-	    );
++	/* CYAN: ATAG staging finished. */
++	boot_paint(0xFF00FFFF);
++
++	if(image_size == 0 || image_size > LINUX_ZIMAGE_MAX)
++		image_size = 0x000E0000;
++
++	/* The zImage was uploaded at 0x44000000, but with the MMU off the
++	 * low alias (0x04000000) is the safe executable mapping.  Copy the
++	 * image there unconditionally; if the two addresses already alias,
++	 * the copy is in-place and simply forces the data to DRAM. */
++	if(exec_at >= RAMStart)
++		jump_at = exec_at - RAMStart;
++
++	boot_copy_image(jump_at, exec_at, image_size);
++	/* The low alias is Strongly-ordered under openiboot, so the copy
++	 * lands in DRAM directly.  Flush the cacheable high alias too. */
++	boot_flush_range(exec_at, exec_at + image_size);
++
++	CleanAndInvalidateCPUDataCache();
++	ClearCPUInstructionCache();
++	boot_linux_jump(jump_at, mach_type, LINUX_ATAG_BASE);
+ }
+ 
+ static BootEntry rootEntry;
+@@ -860,3 +978,42 @@ static error_t cmd_jump(int argc, char** argv)
+ 	return SUCCESS;
+ }
+ COMMAND("jump", "jump to a specified address (interrupts enabled)", cmd_jump);
++
++static error_t cmd_bootmem(int argc, char** argv)
++{
++	if(argc < 3) {
++		bufferPrintf("Usage: %s <kernel_addr> <machine_id> [cmdline...]\r\n", argv[0]);
++		return EINVAL;
++	}
++
++	uint32_t kaddr = parseNumber(argv[1]);
++	uint32_t mach = parseNumber(argv[2]);
++
++	/* Build command line from remaining args */
++	char cmdline[512] = "";
++	char *dst = cmdline;
++	int i, j, k;
++	for(i = 3; i < argc; i++) {
++		if(i > 3) *dst++ = ' ';
++		for(j = 0; argv[i][j] && (dst - cmdline) < 511; j++)
++			*dst++ = argv[i][j];
++	}
++	*dst = '\0';
++
++	/* Point kernel at the uploaded RAM address (no copy from storage) */
++	if(kernel) free(kernel);
++	kernel = (void*)kaddr;
++	kernelSize = received_file_size;
++	if(kernelSize <= 0 || kernelSize > LINUX_ZIMAGE_MAX)
++		kernelSize = 0x000E0000;
++
++	ramdisk = NULL;
++	ramdiskSize = 0;
++
++	bufferPrintf("Booting Linux from 0x%08x (machine %u)...\r\n", kaddr, mach);
++	if(cmdline[0]) bufferPrintf("Args: %s\r\n", cmdline);
++
++	boot_linux(cmdline[0] ? cmdline : NULL, mach);
++	return SUCCESS; /* not reached */
++}
++COMMAND("bootmem", "Boot Linux kernel already in memory at <address>", cmd_bootmem);
+diff --git a/arch-arm/arm.c b/arch-arm/arm.c
+index 7aadfb2..0c2338a 100644
+--- a/arch-arm/arm.c
++++ b/arch-arm/arm.c
+@@ -3,15 +3,45 @@
+ #include "hardware/arm.h"
+ #include "hardware/platform.h"
+ 
++#ifdef ARM_A8
++void diag_text_print(const char *s);
++#endif
++
+ int arm_setup() {
+-	CleanAndInvalidateCPUDataCache();
++	InvalidateCPUDataCache();
+ 	ClearCPUInstructionCache();
++#ifdef ARM_A8
++	diag_text_print("  arm: cache inval\n");
++#endif
+ 
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() & ~(ARM11_Control_INSTRUCTIONCACHE));	// Disable instruction cache
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() & ~(ARM11_Control_DATACACHE));		// Disable data cache
++#ifdef ARM_A8
++	diag_text_print("  arm: caches off\n");
++#endif
+ 
+ 	GiveFullAccessCP10CP11();
++#ifdef ARM_A8
++	diag_text_print("  arm: cp10/11 access\n");
++#endif
+ 	EnableVFP();
++#ifdef ARM_A8
++	diag_text_print("  arm: vfp on\n");
++#endif
++
++#ifdef ARM_A8
++	// Set VBAR to _start (exception vectors at OpenIBootLoad, i.e., 0x41000000)
++	// On ARMv7-A Cortex-A8, VBAR controls exception vector base, not hardcoded to 0x0
++	{
++		extern void* _start;
++		uint32_t vbar_addr = (uint32_t)&_start;
++		asm volatile("MCR p15, 0, %0, c12, c0, 0" :: "r"(vbar_addr));
++	}
++#endif
++#ifdef ARM_A8
++	diag_text_print("  arm: vbar set\n");
++#endif
++
+ 
+ #ifdef ARM11
+ 	// Map the peripheral port of size 128 MB to 0x38000000
+@@ -23,6 +53,9 @@ int arm_setup() {
+ 
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() | ARM11_Control_INSTRUCTIONCACHE);	// Enable instruction cache
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() | ARM11_Control_DATACACHE);		// Enable data cache
++#ifdef ARM_A8
++	diag_text_print("  arm: caches on\n");
++#endif
+ 
+ #ifdef ARM11
+ 	WriteControlRegisterConfigData((ReadControlRegisterConfigData()
+@@ -48,12 +81,13 @@ int arm_setup() {
+ 
+ #ifdef ARM_A8
+ 	WriteAuxiliaryControlRegister(ReadAuxiliaryControlRegister() | ARM_A8_AuxControl_SPECULATIVEACCESSAXI);
++	diag_text_print("  arm: aux ok\n");
+ #endif
+ 	return 0;
+ }
+ 
+ void arm_disable_caches() {
+-	CleanAndInvalidateCPUDataCache();
++	InvalidateCPUDataCache();
+ 	ClearCPUInstructionCache();
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() & ~ARM11_Control_INSTRUCTIONCACHE);	// Disable instruction cache
+ 	WriteControlRegisterConfigData(ReadControlRegisterConfigData() & ~ARM11_Control_DATACACHE);		// Disable data cache
+diff --git a/arch-arm/asmhelpers.sx b/arch-arm/asmhelpers.sx
+index cd0cf03..1b070aa 100644
+--- a/arch-arm/asmhelpers.sx
++++ b/arch-arm/asmhelpers.sx
+@@ -89,10 +89,14 @@ EnterCriticalSection:
+ 
+ 	LDR	R1, =CurrentRunning
+ 	LDR	R2, [R1]
++	CMP	R2, #0
++	BEQ	EnterCriticalSection_return
++
+ 	LDR	R0, [R2,#TaskDescriptor.criticalSectionNestCount]
+ 	ADD	R0, #1
+ 	STR	R0, [R2,#TaskDescriptor.criticalSectionNestCount]
+ 
++EnterCriticalSection_return:
+ 	POP	{PC}
+ 
+ .thumb_func
+@@ -101,6 +105,9 @@ LeaveCriticalSection:
+ 
+ 	LDR	R1, =CurrentRunning
+ 	LDR	R2, [R1]
++	CMP	R2, #0
++	BEQ	LeaveCriticalSection_return				@ no current task: never enable IRQs here
++
+ 	LDR	R0, [R2,#TaskDescriptor.criticalSectionNestCount]
+ 	SUB	R0, #1
+ 	STR	R0, [R2,#TaskDescriptor.criticalSectionNestCount]
+@@ -122,6 +129,7 @@ CallArm:
+ .code 32
+ 
+ 
++.type CallThumb, %function
+ CallThumb:
+ 	BX	R0
+ 
+@@ -129,24 +137,28 @@ CallThumb:
+ @	FIQ/IRQ Control
+ @
+ 
++.type EnableCPUIRQ, %function
+ EnableCPUIRQ:
+ 	MRS	R0, CPSR
+ 	BIC	R0, R0,	#ARM11_CPSR_IRQDISABLE
+ 	MSR	CPSR_c,	R0
+ 	BX	LR
+ 
++.type EnableCPUFIQ, %function
+ EnableCPUFIQ:
+ 	MRS	R0, CPSR
+ 	BIC	R0, R0,	#ARM11_CPSR_FIQDISABLE
+ 	MSR	CPSR_c,	R0
+ 	BX	LR
+ 
++.type DisableCPUIRQ, %function
+ DisableCPUIRQ:
+ 	MRS	R0, CPSR
+ 	ORR	R0, R0,	#ARM11_CPSR_IRQDISABLE
+ 	MSR	CPSR_c,	R0
+ 	BX	LR
+ 
++.type DisableCPUFIQ, %function
+ DisableCPUFIQ:
+ 	MRS	R0, CPSR
+ 	ORR	R0, R0,	#ARM11_CPSR_FIQDISABLE
+@@ -157,38 +169,47 @@ DisableCPUFIQ:
+ @	Coprocessor manipulation
+ @
+ 
++.type ReadControlRegisterConfigData, %function
+ ReadControlRegisterConfigData:
+ 	MRC	p15, 0,	R0, c1, c0, 0
+ 	BX	LR
+ 
++.type WriteControlRegisterConfigData, %function
+ WriteControlRegisterConfigData:
+ 	MCR	p15, 0,	R0, c1, c0, 0
+ 	BX	LR
+ 
++.type ReadAuxiliaryControlRegister, %function
+ ReadAuxiliaryControlRegister:
+ 	MRC	p15, 0,	R0, c1, c0, 1
+ 	BX	LR
+ 
++.type WriteAuxiliaryControlRegister, %function
+ WriteAuxiliaryControlRegister:
+ 	MCR	p15, 0,	R0, c1, c0, 1
+ 	BX	LR
+ 
++.type WriteDomainAccessControlRegister, %function
+ WriteDomainAccessControlRegister:
+ 	MCR	p15, 0,	R0, c3, c0
+ 	BX	LR
+ 
++.type ReadDataFaultStatusRegister, %function
+ ReadDataFaultStatusRegister:
+ 	MRC	p15, 0,	R0, c5, c0, 1
+ 	BX	LR
+ 
++.type ReadFaultAddressRegister, %function
+ ReadFaultAddressRegister:
+ 	MRC	p15, 0,	R0, c6, c0, 1
+ 	BX	LR
+ 
++.type WritePeripheralPortMemoryRemapRegister, %function
+ WritePeripheralPortMemoryRemapRegister:
+ 	MCR	p15, 0,	R0, c15, c2, 4
+ 	BX	LR
+ 
++.type GiveFullAccessCP10CP11, %function
+ GiveFullAccessCP10CP11:
+ 	MRC	p15, 0,	R0, c1, c0, 2
+ 	MOV	R1, #(ARM11_AccessControl_CP10_ALL | ARM11_AccessControl_CP11_ALL)
+@@ -196,12 +217,14 @@ GiveFullAccessCP10CP11:
+ 	MCR	p15, 0,	R0, c1, c0, 2
+ 	BX	LR
+ 
++.type EnableVFP, %function
+ EnableVFP:					@ FIXME: Not working yet without VFP
+ 	FMRX	R2, FPEXC
+ 	ORR	R2, R2,	ARM11_VFP_Enable
+ 	FMXR	FPEXC, R2
+ 	BX	LR
+ 
++.type WaitForInterrupt, %function
+ WaitForInterrupt:
+ #ifdef ARM11
+ 	MOV	R0, #0
+@@ -217,14 +240,17 @@ WaitForInterrupt:
+ @	MMU management
+ @
+ 
++.type WriteTranslationTableBaseRegister0, %function
+ WriteTranslationTableBaseRegister0:
+ 	MCR	p15, 0,	R0, c2, c0
+ 	BX LR
+ 
++.type ReadTranslationTableBaseRegister0, %function
+ ReadTranslationTableBaseRegister0:
+ 	MRC	p15, 0,	R0, c2, c0
+ 	BX LR
+ 
++.type InvalidateUnifiedTLBUnlockedEntries, %function
+ InvalidateUnifiedTLBUnlockedEntries:
+ 	MOV	R0, #0
+ 	MCR	p15, 0,	R0, c8, c7
+@@ -234,11 +260,13 @@ InvalidateUnifiedTLBUnlockedEntries:
+ @	Cache management
+ @
+ 
++.type DataSynchronizationBarrier, %function
+ DataSynchronizationBarrier:
+ 	MOV	R0, #0
+ 	MCR	p15, 0,	R0, c7, c10, 4	@ Data synchronization barrier
+ 	BX	LR
+ 
++.type ClearCPUInstructionCache, %function
+ ClearCPUInstructionCache:
+ 	MOV	R0, #0
+ 	MCR	p15, 0,	R0, c7, c5
+@@ -248,18 +276,22 @@ ClearCPUInstructionCache:
+ 	NOP
+ 	BX	LR
+ 
++.type CleanDataCacheLineMVA, %function
+ CleanDataCacheLineMVA:
+ 	MCR	p15, 0,	R0, c7, c10, 1
+ 	BX	LR
+ 
++.type InvalidateDataCacheLineMVA, %function
+ InvalidateDataCacheLineMVA:
+ 	MCR	p15, 0, R0, c7, c6, 1
+ 	BX	LR
+ 
++.type CleanAndInvalidateDataCacheLineMVA, %function
+ CleanAndInvalidateDataCacheLineMVA:
+ 	MCR	p15, 0, R0, c7, c14, 1
+ 	BX	LR
+ 
++.type CleanCPUDataCache, %function
+ CleanCPUDataCache:
+ #ifdef ARM11
+ 	MOV	R0, #0
+@@ -283,6 +315,7 @@ CleanCPUDataCache_2:
+ 	MCR	p15, 0,	R0, c7, c10, 4	@ Data synchronization barrier
+ 	BX	LR
+ 
++.type InvalidateCPUDataCache, %function
+ InvalidateCPUDataCache:
+ #ifdef ARM11
+ 	MOV	R0, #0
+@@ -305,6 +338,7 @@ InvalidateCPUDataCache_2:
+ 
+ 	BX	LR
+ 
++.type CleanAndInvalidateCPUDataCache, %function
+ CleanAndInvalidateCPUDataCache:
+ #ifdef ARM11
+ 	MOV	R0, #0
+@@ -329,6 +363,7 @@ CleanAndInvalidateCPUDataCache_2:
+ 	MCR	p15, 0,	R0, c7, c10, 4	@ Data synchronization barrier
+ 	BX	LR
+ 
++.type ClearCPUCaches, %function
+ ClearCPUCaches:
+ 	STMFD	SP!, {LR}
+ 	BL	CleanCPUDataCache
+@@ -339,15 +374,18 @@ ClearCPUCaches:
+ // These two are used by the 3GS,
+ // clearly for demonic purposes. -- Ricky26
+ .global GetC9C012
++.type GetC9C012, %function
+ GetC9C012:
+ 	MRC p15, 1, R0, c9, c0, 2
+ 	BX LR
+ 
+ .global SetC9C012
++.type SetC9C012, %function
+ SetC9C012:
+ 	MCR p15, 1, R0, c9, c0, 2
+ 	BX LR
+ 
++.type Reboot, %function
+ Reboot:
+ #if defined(CONFIG_S5L8900) || defined(CONFIG_S5L8720)
+ 	LDR	R0, =WDT_CTRL
+@@ -392,6 +430,7 @@ Reboot:
+ @ Tasks
+ @
+ 
++.type SwapTask, %function
+ SwapTask:
+ 	@ Store current stuff
+ 	LDR R1, =CurrentRunning
+@@ -428,6 +467,7 @@ SwapTask:
+ 
+ .global task_run
+ 
++.type StartTask, %function
+ StartTask:
+ 	@ R4 = Task PTR
+ 	@ R5 = Argument
+@@ -442,6 +482,7 @@ StartTask:
+ 
+ 	B Reboot
+ 
++.type EndlessLoop, %function
+ EndlessLoop:
+ 	B	EndlessLoop
+ 
+diff --git a/arch-arm/entry.sx b/arch-arm/entry.sx
+index 6f683b6..9c2d535 100644
+--- a/arch-arm/entry.sx
++++ b/arch-arm/entry.sx
+@@ -45,6 +45,44 @@ ArmReset:						// This function will setup the processor and kick off execution
+ 	MOV	R0, PC
+ 	LDR	R1, =ArmResetDifferenceFromEntry
+ 	SUB	R0, R0,	R1
++
++#ifdef ARM_A8
++	// If a loader chainloaded us with the MMU or caches still enabled, shut
++	// them down before we write low memory and relocate ourselves.
++	// (R0 holds the relocation offset and must be preserved.)
++	MRC	p15, 0, R1, c1, c0, 0
++	BIC	R2, R1, #0x1
++	BIC	R2, R2, #0x4
++	BIC	R2, R2, #0x1000
++	MCR	p15, 0, R2, c1, c0, 0
++	MOV	R1, #0
++	MCR	p15, 0, R1, c8, c7, 0
++	MCR	p15, 0, R1, c7, c5, 0
++	// invalidate the whole data cache by set/way (valid on Cortex-A8)
++	MOV	R1, #0x2000
++5:	SUB	R1, R1, #0x40
++	MOV	R2, #0
++6:	SUBS	R2, R2, #0x40000000
++	ORR	R3, R2, R1
++	MCR	p15, 0, R3, c7, c6, 2
++	BNE	6b
++	CMP	R1, #0
++	BNE	5b
++	MCR	p15, 0, R1, c7, c10, 4
++	MCR	p15, 0, R1, c7, c5, 4
++	// diag: entered ArmReset, mmu/caches off
++	LDR	R2, =0x4FF00000
++	LDR	R3, =0x11111111
++	STR	R3, [R2]
++	// diag: paint the console framebuffer white as soon as we get here
++	LDR	R1, =0x4F700000
++	LDR	R2, =0xFFFFFFFF
++	LDR	R3, =0x000C0000
++7:	STR	R2, [R1], #4
++	SUBS	R3, R3, #1
++	BNE	7b
++#endif
++
+ 	LDR	R1, =_start
+ 	CMP	R0, R1
+ 	BEQ	ArmReset_zeroBSS
+@@ -100,6 +138,20 @@ ArmReset_relocate:
+ 	SUBS	R2, R2,	#4
+ 	STR	R3, [R1],#4
+ 	BNE	ArmReset_relocate			// while the Zero flag wasn't set by the earlier SUBS operation, i.e.,
++
++	// diag: relocation copy finished
++	LDR	R2, =0x4FF00000
++	LDR	R3, =0x22222222
++	STR	R3, [R2]
++	// diag: paint screen CCCCCCCC
++	LDR	R1, =0x4F700000
++	LDR	R2, =0xCCCCCCCC
++	LDR	R3, =0x000C0000
++.Ldiagp2:	STR	R2, [R1], #4
++	SUBS	R3, R3, #1
++	BNE	.Ldiagp2
++
++
+ 							// the counter is not 0.
+ 
+ 	MOV	R0, #0					// reset caches, since we're about to do a jump to where there wasn't any
+@@ -129,6 +181,20 @@ CleanCPUDataCache_2:
+ 	BX	R1
+ 
+ ArmReset_zeroBSS:					// Zero out the BSS section
++
++	// diag: executing from relocated address
++	LDR	R2, =0x4FF00000
++	LDR	R3, =0x33333333
++	STR	R3, [R2]
++	// diag: paint screen AAAAAAAA
++	LDR	R1, =0x4F700000
++	LDR	R2, =0xAAAAAAAA
++	LDR	R3, =0x000C0000
++.Ldiagp3:	STR	R2, [R1], #4
++	SUBS	R3, R3, #1
++	BNE	.Ldiagp3
++
++
+ 	LDR	R0, =OpenIBootEnd			// everything between text and heap
+ 	LDR	R1, =_end
+ 	MOV	R2, #0
+@@ -161,6 +227,19 @@ ArmReset_zeroBSS_loop:
+ 	MSR	CPSR_c,	R1				// set mode to b10011 (supervisor mode)
+ 	LDR	SP, =GeneralStack			// set the stack to the GeneralStack
+ 
++	// diag: calling OpenIBootStart
++	LDR	R2, =0x4FF00000
++	LDR	R3, =0x44444444
++	STR	R3, [R2]
++	// diag: paint screen 88888888
++	LDR	R1, =0x4F700000
++	LDR	R2, =0x88888888
++	LDR	R3, =0x000C0000
++.Ldiagp4:	STR	R2, [R1], #4
++	SUBS	R3, R3, #1
++	BNE	.Ldiagp4
++
++
+ 	LDR	R0, =OpenIBootStart			// call the Thumb routine OpenIBootStart()
+ 	MOV	LR, PC
+ 	BX	R0
+@@ -239,6 +318,7 @@ ArmFIQHandler:
+ 
+ 
+ .code 16
++.thumb_func
+ ThumbIRQHandler:
+ 	PUSH	{LR}
+ 	BL	IncrementCriticalLock
+@@ -247,6 +327,7 @@ ThumbIRQHandler:
+ 	POP	{PC}
+ 
+ 
++.thumb_func
+ ThumbFIQHandler:
+ 	PUSH	{LR}
+ 	BL	IncrementCriticalLock
+@@ -470,33 +551,43 @@ ArmReservedHandler:
+ 	LDMFD	SP!, {R0-R12,PC}^
+ 
+ .code 16
++
++// NOTE: these must be marked as Thumb functions so that the ARM-mode
++// exception entry stubs can BLX into them.
++.thumb_func
+ ThumbUndefinedHandler:
+ 	BL	panic
+ 	BX	LR
+ 
+ 
++.thumb_func
+ ThumbSyscall:
+ 	BL	panic
+ 	BX	LR
+ 
+ 
++.thumb_func
+ ThumbPrefetchAbortHandler:
+ 	BL	panic
+ 	BX	LR
+ 
+ 
++.thumb_func
+ ThumbDataAbortHandler:
+ 	BL	panic
+ 	BX	LR
+ 
+ 
++.thumb_func
+ ThumbReservedHandler:
+ 	BL	panic
+ 	BX	LR
+ 
+ 
+-panic:
+-	B	panic
++// Fallback loop. Must NOT be called "panic" or it shadows the real panic()
++// function for the BL call above, leaving all faults completely silent.
++ArmPanicLoop:
++	B	ArmPanicLoop
+ 
+ .data
+ 
+diff --git a/includes/clock.h b/includes/clock.h
+index 96b0b46..fc0b6b1 100644
+--- a/includes/clock.h
++++ b/includes/clock.h
+@@ -64,6 +64,7 @@ typedef enum FrequencyBase {
+ 
+ int clock_set_base_divisor(ClockDivisorCode code);
+ error_t clock_setup();
++error_t clock_setup_keep_display(void);
+ 
+ error_t clock_set_divisor(uint32_t _clock, uint32_t _div);
+ uint32_t clock_get_divisor(uint32_t _clock);
+diff --git a/malloc.c b/malloc.c
+index e114553..08f8868 100644
+--- a/malloc.c
++++ b/malloc.c
+@@ -37,7 +37,12 @@ static error_t cmd_malloc_stats(int argc, char** argv)
+ COMMAND("malloc_stats", "display malloc stats", cmd_malloc_stats);
+ 
+ #define HAVE_MMAP 0
++#ifdef CONFIG_A4
++extern void diag_text_print(const char *s);
++#define MALLOC_FAILURE_ACTION { diag_text_print("\nMALLOC FAILED\n"); bufferPrintf("malloc failed!\r\n"); while(1); }
++#else
+ #define MALLOC_FAILURE_ACTION { bufferPrintf("malloc failed!\r\n"); while(1); }
++#endif
+ #define ABORT while(0) { bufferPrintf("malloc error\r\n"); while(1); } //udelay(uSecPerSec); }
+ #define LACKS_STRING_H
+ #define LACKS_SYS_MMAN_H
+@@ -60,13 +65,20 @@ void* sbrk(intptr_t incr) {
+ 		CurBreakValue = (void*) HeapStart;
+ 	}
+ 
+-	void *oldBreakValue = CurBreakValue;
+-
+-	CurBreakValue = (void*)(((uint8_t*)CurBreakValue) + incr);
++	uint8_t* oldBreakValue = (uint8_t*) CurBreakValue;
++	uint8_t* newBreakValue = oldBreakValue + incr;
++
++	/*
++	 * Keep the heap away from the page table (PageTable) and from the
++	 * general stack, which grows down from just below it.  dlmalloc treats
++	 * MFAIL ((void*)-1) as "could not get memory".
++	 */
++	if(newBreakValue > (uint8_t*) (PageTable - 0x20000) ||
++			newBreakValue < (uint8_t*) HeapStart) {
++		return (void*) -1;
++	}
+ 
+-	/*if(incr > 0) {
+-		memset(oldBreakValue, 0, incr);
+-	}*/
++	CurBreakValue = (void*) newBreakValue;
+ 
+ 	return oldBreakValue;
+ }
+diff --git a/mk8900image/SConscript b/mk8900image/SConscript
+index 0db5375..26ac859 100644
+--- a/mk8900image/SConscript
++++ b/mk8900image/SConscript
+@@ -12,6 +12,8 @@ if platform.system() == 'Linux':
+ if platform.system() == 'Darwin':
+ 	libs += ["mac-x86/libxpwn.a", "mac-x86/libcommon.a"]
+ 
++henv.Append(LINKFLAGS = ['-no-pie'])  # prebuilt libxpwn.a is non-PIE; modern distros default to PIE
++henv.Append(LINKFLAGS = ['-no-pie'])  # prebuilt libxpwn.a is non-PIE; modern distros default to PIE
+ mk8900image = henv.Program('mk8900image', ['mk8900image.c'] + libs, LIBPATH='/usr/X11/lib', LIBS=['m', 'dl', 'png', 'crypto', 'z'])
+ 
+ def generate_actions(source, target, env, for_sig=False, **kw):
+diff --git a/mk8900image/mk8900image.c b/mk8900image/mk8900image.c
+index 4ad42ae..16876c3 100644
+--- a/mk8900image/mk8900image.c
++++ b/mk8900image/mk8900image.c
+@@ -10,6 +10,14 @@
+ #include <endian.h>
+ #endif
+ 
++/* from libxpwn (mk8900image expects this prototype; GCC >= 14 errors on
++   implicit declaration) */
++int init_libxpwn();
++
++/* from libxpwn (mk8900image expects this prototype; GCC >= 14 errors on
++   implicit declaration) */
++int init_libxpwn();
++
+ int
+ createImage(char* inElf, size_t inElfSize, char** outImage, size_t* outImageSize)
+ {
+diff --git a/plat-a4/SConscript b/plat-a4/SConscript
+index 935691f..9a7abe8 100644
+--- a/plat-a4/SConscript
++++ b/plat-a4/SConscript
+@@ -14,6 +14,7 @@ env.AddModules([
+ 
+ plat_a4_src = arch_arm_src + base_src + env.Localize([
+ 	'a4.c',
++	'diagtext.c',
+ 	'aes.c',
+ 	'buttons.c',
+ 	'chipid.c',
+diff --git a/plat-a4/a4.c b/plat-a4/a4.c
+index 958c44f..5bee2e7 100644
+--- a/plat-a4/a4.c
++++ b/plat-a4/a4.c
+@@ -17,50 +17,118 @@
+ #include "tasks.h"
+ #include "timer.h"
+ #include "uart.h"
++#include "util.h"
+ #include "wdt.h"
+ #include "audiocodec.h"
+ 
++void diag_text_init(void);
++void diag_text_print(const char *s);
++void diag_text_printf(const char *fmt, ...);
++
++void diag_paint(uint32_t color)
++{
++	volatile uint32_t *fb = (volatile uint32_t *)0x4F700000;
++	uint32_t i;
++	for(i = 0; i < 0xC0000; i++)
++		fb[i] = color;
++}
++
+ void platform_init()
+ {
++	diag_text_init();
++	diag_text_print("openiboot a4 boot\n");
++
++	/*
++	 * iBoot may leave the A4 watchdog running. Disable it before anything
++	 * can stall so a slow/failed step does not turn into a silent reboot.
++	 * WDT_CLR (0xA00) | WDT_DIS (0xA5) = 0xAA5.
++	 */
++	*(volatile uint32_t *)0x3E300000 = (0xA00 | 0xA5);
++	*(volatile uint32_t *)0x3E300004 = 0;
++	diag_text_print("watchdog disabled\n");
++
++	diag_text_print("1 arm_setup\n");
+ 	arm_setup();
++	diag_text_print("1 ok\n");
++
++	diag_text_print("2 mmu_setup\n");
+ 	mmu_setup();
++	diag_text_print("2 ok\n");
++
++	diag_text_print("3 tasks_setup\n");
+ 	tasks_setup();
++	diag_text_print("3 ok\n");
+ 
+-	// Basic prerequisites for everything else
++	diag_text_print("4 miu_setup\n");
+ 	miu_setup();
++	diag_text_print("4 ok\n");
++
++	diag_text_print("5 power_setup\n");
+ 	power_setup();
++	diag_text_print("5 ok\n");
+ 
+-	clock_setup();
++	diag_text_print("6 clock_setup (keep display)\n");
++	clock_setup_keep_display();
++	diag_text_print("6 ok\n");
+ 
+-	// Need interrupts for everything afterwards
++	diag_text_print("7 interrupt_setup\n");
+ 	interrupt_setup();
++	diag_text_print("7 ok\n");
+ 
++	diag_text_print("8 gpio_setup\n");
+ 	gpio_setup();
++	diag_text_print("8 ok\n");
+ 
+-	// For scheduling/sleeping niceties
++	diag_text_print("9 timer_setup\n");
+ 	timer_setup();
++	diag_text_print("9 ok\n");
++
++	diag_text_print("10 event_setup\n");
+ 	event_setup();
++	diag_text_print("10 ok\n");
+ 
+-	// Other devices
++	diag_text_print("11 uart_setup\n");
+ 	uart_setup();
++	diag_text_print("11 ok\n");
++
++	diag_text_print("12 i2c_setup\n");
+ 	i2c_setup();
++	diag_text_print("12 ok\n");
+ 
++	diag_text_print("13 dma_setup\n");
+ 	dma_setup();
++	diag_text_print("13 ok\n");
+ 
++	diag_text_print("14 spi_setup\n");
+ 	spi_setup();
++	diag_text_print("14 ok\n");
+ 
++	diag_text_print("15 leave critical\n");
+ 	LeaveCriticalSection();
++	diag_text_print("15 ok\n");
+ 
++	diag_text_print("16 aes_setup\n");
+ 	aes_setup();
++	diag_text_print("16 ok\n");
+ 
+-	if(!displaypipe_init()) {
+-		framebuffer_setup();
+-		framebuffer_setdisplaytext(TRUE);
+-		lcd_set_backlight_level(1500);
+-	}
++	// The panel is already scanning out 0x4F700000, which is all the text
++	// console needs. displaypipe_init()/framebuffer_setup() re-initialise the
++	// display and clear the framebuffer, wiping the on-screen log, so skip
++	// them while bringing the platform up.
++	diag_text_print("17 displaypipe SKIPPED (diag)\n");
+ 
++	diag_text_print("18 pmu gpio\n");
+ 	pmu_setup_gpio(0, 1, 1);
+-	pmu_setup_ldo(10, 1800, 0, 1);
++	diag_text_print("18 ok\n");
++
++	diag_text_print("19 pmu ldo\n");
++	pmu_setup_ldo(10, 3000, 0, 1);
++	bufferPrintf("pmu: ldo11 v=%02x en=%02x power=%02x\n",
++		     pmu_get_reg(0x27), pmu_get_reg(0x15), pmu_get_reg(0x14));
++	diag_text_print("19 ok\n");
++
++	diag_text_print("boot complete\n");
++	diag_text_print("platform_init done - continuing to console/menu\n");
+ }
+ 
+ void platform_shutdown()
+diff --git a/plat-a4/clock.c b/plat-a4/clock.c
+index 5345875..51563d1 100644
+--- a/plat-a4/clock.c
++++ b/plat-a4/clock.c
+@@ -390,20 +390,8 @@ static void clock_calculate_frequencies()
+ 		CalculatedFrequencyTable[i] = clock_frequency(i);
+ }
+ 
+-error_t clock_setup()
++static error_t clock_finish_setup()
+ {
+-	if(0)
+-	{
+-		clock_reset();
+-		clock_init_perf();
+-
+-		CHAIN_FAIL(clock_setup_pll(0, 6, 200, 1));
+-		CHAIN_FAIL(clock_setup_pll(1, 6, 125, 1));
+-		CHAIN_FAIL(clock_setup_pll(2, 4, 171, 1));
+-		CHAIN_FAIL(clock_setup_pll(3, 2, 64, 5));
+-	}
+-
+-	clock_init_clocks();
+ 	clock_calculate_frequencies();
+ 
+ 	clock_freq_multiplier = GET_BITS(GET_REG(CLOCK_CPUFREQ), 0, 5);
+@@ -423,6 +411,35 @@ error_t clock_setup()
+ 	return SUCCESS;
+ }
+ 
++error_t clock_setup_keep_display(void)
++{
++	/*
++	 * iBoot has already programmed the PLLs and clock dividers, including
++	 * the display pipe. Reprogramming CLOCK_CON_* gates the CLCD pixel
++	 * clock and blanks the panel, so only derive the timing values from the
++	 * current hardware state here. This is enough to give TicksPerSec a
++	 * valid nonzero value for the timer/event code.
++	 */
++	return clock_finish_setup();
++}
++
++error_t clock_setup()
++{
++	if(0)
++	{
++		clock_reset();
++		clock_init_perf();
++
++		CHAIN_FAIL(clock_setup_pll(0, 6, 200, 1));
++		CHAIN_FAIL(clock_setup_pll(1, 6, 125, 1));
++		CHAIN_FAIL(clock_setup_pll(2, 4, 171, 1));
++		CHAIN_FAIL(clock_setup_pll(3, 2, 64, 5));
++	}
++
++	clock_init_clocks();
++	return clock_finish_setup();
++}
++
+ void set_CPU_clockconfig(uint32_t _mode)
+ {
+ 	uint32_t setting;
+diff --git a/plat-a4/diagtext.c b/plat-a4/diagtext.c
+new file mode 100644
+index 0000000..e9193f2
+--- /dev/null
++++ b/plat-a4/diagtext.c
+@@ -0,0 +1,153 @@
++/*
++ * diagtext.c - direct-to-framebuffer text console for early A4 boot
++ *
++ * The iPad1 LCD framebuffer (0x4F700000, 1024x768, 32bpp) is already
++ * scanning out very early, which is why the colour ladder was visible.
++ * This lets us draw real text into it without needing displaypipe_init()
++ * / clcd / mipi_dsim to be working.
++ *
++ * Reuses the existing 9x15 PCF font shipped with openiboot.
++ */
++
++#include "openiboot.h"
++#include "util.h"
++#include "arm/arm.h"
++
++#if defined(BIG_FONT)
++#include "../pcf/9x15.h"
++#else
++#include "../pcf/6x10.h"
++#endif
++
++#define DIAG_FB_BASE	0x4F700000
++#define DIAG_FB_WIDTH	1024
++#define DIAG_FB_HEIGHT	768
++
++#define DIAG_COLS	(DIAG_FB_WIDTH / fontWidth)
++#define DIAG_ROWS	(DIAG_FB_HEIGHT / fontHeight)
++
++#define DIAG_FG_COLOR	0xFFD0D0D0
++#define DIAG_BG_COLOR	0xFF000000
++
++static volatile uint32_t *diag_fb = (volatile uint32_t *)DIAG_FB_BASE;
++static int diag_ready = 0;
++static int diag_cx = 0;
++static int diag_cy = 0;
++
++static void diag_render_char(int c)
++{
++	int x, y;
++	volatile uint32_t *base = diag_fb
++		+ (diag_cy * fontHeight) * DIAG_FB_WIDTH
++		+ (diag_cx * fontWidth);
++
++	for(y = 0; y < (int)fontHeight; y++) {
++		for(x = 0; x < (int)fontWidth; x++) {
++			uint32_t bit = (fontWidth * fontHeight) * (uint32_t)(c & 0xFF)
++				+ fontWidth * (uint32_t)y + (uint32_t)x;
++			uint32_t on = (fontData[bit >> 3] >> (bit & 7)) & 1;
++			base[y * DIAG_FB_WIDTH + x] = on ? DIAG_FG_COLOR : DIAG_BG_COLOR;
++		}
++	}
++}
++
++static void diag_scroll(void)
++{
++	uint32_t row_words = (uint32_t)fontHeight * DIAG_FB_WIDTH;
++	uint32_t count = ((uint32_t)DIAG_ROWS - 1) * row_words;
++	volatile uint32_t *dst = diag_fb;
++	volatile uint32_t *src = diag_fb + row_words;
++
++	while(count--)
++		*dst++ = *src++;
++
++	count = row_words;
++	while(count--)
++		*dst++ = DIAG_BG_COLOR;
++
++	diag_cy = DIAG_ROWS - 1;
++}
++
++static void diag_putc(int c)
++{
++	if(c == '\r') {
++		diag_cx = 0;
++		return;
++	}
++
++	if(c == '\n') {
++		diag_cx = 0;
++		diag_cy++;
++	} else {
++		diag_render_char(c);
++		diag_cx++;
++		if(diag_cx >= (int)DIAG_COLS) {
++			diag_cx = 0;
++			diag_cy++;
++		}
++	}
++
++	while(diag_cy >= (int)DIAG_ROWS)
++		diag_scroll();
++}
++
++void diag_text_clear(void)
++{
++	uint32_t i;
++	for(i = 0; i < (uint32_t)DIAG_FB_WIDTH * DIAG_FB_HEIGHT; i++)
++		diag_fb[i] = DIAG_BG_COLOR;
++	diag_cx = 0;
++	diag_cy = 0;
++	CleanCPUDataCache();
++}
++
++/* Solid bar across the top of the text area. Used by panic() so a fault is
++ * visible even if text rendering/logging is broken. */
++void diag_text_bar(uint32_t color)
++{
++	uint32_t i;
++	uint32_t n = (uint32_t)fontHeight * DIAG_FB_WIDTH * 2;
++	for(i = 0; i < n; i++)
++		diag_fb[i] = color;
++	CleanCPUDataCache();
++}
++
++void diag_text_init(void)
++{
++	diag_cx = 0;
++	diag_cy = 0;
++	diag_text_clear();
++	diag_ready = 1;
++}
++
++int diag_text_ready(void)
++{
++	return diag_ready;
++}
++
++void diag_text_print(const char *s)
++{
++	if(!diag_ready || !s)
++		return;
++
++	while(*s)
++		diag_putc(*s++);
++
++	/* framebuffer is written through the D-cache; push it out */
++	CleanCPUDataCache();
++}
++
++void diag_text_printf(const char *fmt, ...)
++{
++	char buf[256];
++	va_list args;
++
++	if(!diag_ready)
++		return;
++
++	va_start(args, fmt);
++	vsprintf(buf, fmt, args);
++	va_end(args);
++
++	diag_text_print(buf);
++}
+diff --git a/plat-a4/h2fmi.c b/plat-a4/h2fmi.c
+index 4a70159..a077b36 100644
+--- a/plat-a4/h2fmi.c
++++ b/plat-a4/h2fmi.c
+@@ -2999,6 +2999,17 @@ static void h2fmi_init_device()
+ 	h2fmi_device.device.set_info = h2fmi_device_set_info;
+ 	nand_device_register(&h2fmi_device);
+ 
++#ifdef CONFIG_IPAD_1G
++	/*
++	 * RAM-only bring-up: VFL/FTL detection scans a large portion of NAND
++	 * (up to 10% of all blocks) and is not needed to load a kernel over
++	 * USB. Keep raw NAND registered, but skip the scan so boot reaches the
++	 * console/USB stack instead of spending minutes in NAND probing.
++	 */
++	bufferPrintf("fmi: RAM boot - skipping VFL/FTL scan.\r\n");
++	return;
++#endif
++
+ 	if(FAILED(vfl_detect(&h2fmi_vfl_device, &h2fmi_device, vfl_new_signature)))
+ 	{
+ 		bufferPrintf("fmi: Failed to open VFL!\r\n");
+diff --git a/plat-a4/iPad1G.SConscript b/plat-a4/iPad1G.SConscript
+index 2c55dde..05dd7fa 100644
+--- a/plat-a4/iPad1G.SConscript
++++ b/plat-a4/iPad1G.SConscript
+@@ -8,6 +8,7 @@ ipad_1g_src = [plat_a4_src,
+ 			env.Localize([
+ 			'#audiohw-null.c',
+ 			'accel.c',
++			'touchprobe.c',
+ 			])]
+ Export('ipad_1g_src')
+ 
+diff --git a/plat-a4/includes/h2fmi.h b/plat-a4/includes/h2fmi.h
+index ec15330..dfb229b 100644
+--- a/plat-a4/includes/h2fmi.h
++++ b/plat-a4/includes/h2fmi.h
+@@ -2,6 +2,7 @@
+ #define  H2FMI_H
+ 
+ #include "openiboot.h"
++#include "aes.h"
+ #include "cdma.h"
+ #include "nand.h"
+ 
+@@ -159,7 +160,7 @@ error_t h2fmi_read_multi_ftl(uint32_t _ce, uint32_t _page, uint8_t *_ptr);
+ 
+ void h2fmi_set_emf(uint32_t enable, uint32_t iv_input);
+ uint32_t h2fmi_get_emf();
+-void h2fmi_set_key(uint32_t enable, void* key, uint32_t length, uint32_t sha, uint32_t offset);
++void h2fmi_set_key(uint32_t enable, void* key, AESKeyLen keyLen, uint32_t sha, uint32_t offset);
+ 
+ typedef struct _emf_key {
+ 	uint32_t length;
+diff --git a/plat-a4/mmu.c b/plat-a4/mmu.c
+index 54b41d9..c0c7ef3 100644
+--- a/plat-a4/mmu.c
++++ b/plat-a4/mmu.c
+@@ -4,6 +4,8 @@
+ #include "hardware/a4.h"
+ #include "arm/arm.h"
+ #include "commands.h"
++
++void diag_text_print(const char *s);
+ #include "util.h"
+ 
+ uint32_t* CurrentPageTable;
+@@ -12,10 +14,12 @@ static void initialize_pagetable();
+ 
+ int mmu_setup() {
+ 	CurrentPageTable = (uint32_t*) PageTable;
++	diag_text_print("  mmu: pagetable base\n");
+ 
+ 	// Initialize the page table
+ 
+ 	initialize_pagetable();
++	diag_text_print("  mmu: table built\n");
+ 
+ 	// Implement the page table
+ 
+@@ -25,7 +29,10 @@ int mmu_setup() {
+ 						
+ 	WriteTranslationTableBaseRegister0(CurrentPageTable);
+ 	InvalidateUnifiedTLBUnlockedEntries();
++	diag_text_print("  mmu: tlb flushed\n");
+ 	mmu_enable();
++	diag_text_print("  mmu: enabled\n");
++	CleanAndInvalidateCPUDataCache();
+ 	InvalidateUnifiedTLBUnlockedEntries();
+ 
+ 	return 0;
+@@ -49,6 +56,12 @@ void initialize_pagetable() {
+ 	// Make memory cachable and bufferable
+ 	mmu_map_section_range(RAMStart, RAMEnd, RAMStart, TRUE, TRUE);
+ 
++	// openiboot relocates itself to 0x0 and runs from there. The default
++	// identity mapping above leaves virtual 0x0..RAMStart Strongly-ordered,
++	// where unaligned accesses (and ldrd/strd) always fault. Map the region
++	// the bootloader actually lives in as Normal cacheable memory.
++	mmu_map_section_range(0x00000000, 0x00100000, 0x00000000, TRUE, TRUE);
++
+ 	// unknown
+ 	mmu_map_section_range(AMC0Higher, AMC0HigherEnd, AMC0, FALSE, FALSE);
+ 
+@@ -64,7 +77,6 @@ void mmu_map_section(uint32_t section, uint32_t target, Boolean cacheable, Boole
+ 		| (cacheable ? MMU_CACHEABLE : 0x0)
+ 		| (bufferable ? MMU_BUFFERABLE : 0x0)
+ 		| MMU_AP_BOTHWRITE		// set AP to 11 (APX is always 0, so this means R/W for everyone)
+-		| MMU_EXECUTENEVER
+ 		| MMU_SECTION;			// this is a section
+ 
+ 	//bufferPrintf("map section (%x): %x -> %x, %d %d (%x)\r\n", sectionEntry, section, target, cacheable, bufferable, *sectionEntry);
+diff --git a/plat-a4/spi.c b/plat-a4/spi.c
+index 35522e6..724720a 100644
+--- a/plat-a4/spi.c
++++ b/plat-a4/spi.c
+@@ -45,6 +45,10 @@ typedef struct _SPIStruct
+ 	void *rxBuffer;
+ 	uint32_t rxLength;
+ 	uint32_t rxDone;
++
++	volatile uint32_t txIrqCount;
++	volatile uint32_t txLastStatus;
++	volatile uint32_t txLastQueued;
+ } SPIStruct;
+ 
+ SPIRegisters SPIRegs[] = {
+@@ -237,6 +241,8 @@ int spi_tx(int port, const uint8_t* buffer, int len, int block, int unknown)
+ 		return -1;
+ 
+ 	SPIStruct *spi = &SPIData[port];
++	spi->txIrqCount = 0;
++	spi->txLastStatus = 0;
+ 
+ 	SET_REG(spi->registers->control, GET_REG(spi->registers->control) | (1 << 2));
+ 	SET_REG(spi->registers->control, GET_REG(spi->registers->control) | (1 << 3));
+@@ -252,6 +258,7 @@ int spi_tx(int port, const uint8_t* buffer, int len, int block, int unknown)
+ 		spi->txDone = MAX_TX_BUFFER;
+ 	else
+ 		spi->txDone = len;
++	spi->txLastQueued = spi->txDone;
+ 
+ 	if(unknown == 0) {
+ 		SET_REG(spi->registers->rxCount, 0);
+@@ -272,8 +279,31 @@ int spi_tx(int port, const uint8_t* buffer, int len, int block, int unknown)
+ 
+ 	if(block)
+ 	{
+-		while(spi->txBuffer != NULL || TX_BUFFER_LEFT(GET_REG(spi->registers->status)) > 0)
++		uint64_t startTime = timer_get_system_microtime();
++		while(spi->txBuffer != NULL || TX_BUFFER_LEFT(GET_REG(spi->registers->status)) > 0) {
++			if(timer_get_system_microtime() - startTime >= 5000000) {
++				uint32_t status = GET_REG(spi->registers->status);
++
++				bufferPrintf("spi: tx timeout bus %d status=0x%08x txCount=%u rxCount=%u pin=0x%08x irq=%u queued=%u txLen=%u lastStatus=0x%08x\r\n",
++					     port, status,
++					     GET_REG(spi->registers->txCount),
++					     GET_REG(spi->registers->rxCount),
++					     GET_REG(spi->registers->pin),
++					     spi->txIrqCount,
++					     spi->txLastQueued,
++					     spi->txLength,
++					     spi->txLastStatus);
++				SET_REG(spi->registers->control, 0);
++				spi->txBuffer = NULL;
++				spi->txLength = 0;
++				spi->txDone = 0;
++				spi->config &= ~0x200181;
++				SET_REG(spi->registers->config, spi->config);
++				SET_REG(spi->registers->status, status);
++				return -2;
++			}
+ 			task_yield();
++		}
+ 
+ 		return len;
+ 	}
+@@ -281,11 +311,81 @@ int spi_tx(int port, const uint8_t* buffer, int len, int block, int unknown)
+ 		return 0;
+ }
+ 
++int spi_txrx(int port, const uint8_t* outBuffer, int outLen,
++	     uint8_t* inBuffer, int inLen, int block)
++{
++	if(port >= SPICount || port < 0 || outLen < 0 || inLen < 0)
++		return -1;
++	if((outLen > 0 && outBuffer == NULL) || (inLen > 0 && inBuffer == NULL))
++		return -1;
++	if(outLen == 0 && inLen == 0)
++		return 0;
++
++	SPIStruct *spi = &SPIData[port];
++	uint32_t txWords = (outLen + ((1 << spi->wordSize) - 1)) >> spi->wordSize;
++	uint32_t rxWords = (inLen + ((1 << spi->wordSize) - 1)) >> spi->wordSize;
++
++	SET_REG(spi->registers->control, GET_REG(spi->registers->control) | (1 << 2));
++	SET_REG(spi->registers->control, GET_REG(spi->registers->control) | (1 << 3));
++
++	spi->txBuffer = txWords ? (void*)outBuffer : NULL;
++	spi->txLength = txWords;
++	spi->txDone = txWords > MAX_TX_BUFFER ? MAX_TX_BUFFER : txWords;
++	spi->rxBuffer = rxWords ? inBuffer : NULL;
++	spi->rxLength = rxWords;
++	spi->rxDone = 0;
++
++	if(spi->txDone > 0)
++		spi_txdata(spi, outBuffer, 0, spi->txDone);
++
++	spi->config &= ~0x200181;
++	if(txWords > 0)
++		spi->config |= 0x200100;
++	if(rxWords > 0)
++		spi->config |= 0x180;
++
++	SET_REG(spi->registers->txCount, txWords);
++	SET_REG(spi->registers->rxCount, rxWords);
++	SET_REG(spi->registers->config, spi->config);
++	SET_REG(spi->registers->control, 1);
++
++	if(!block)
++		return 0;
++
++	uint64_t startTime = timer_get_system_microtime();
++	while(spi->txBuffer != NULL || spi->rxBuffer != NULL ||
++	      TX_BUFFER_LEFT(GET_REG(spi->registers->status)) > 0) {
++		if(timer_get_system_microtime() - startTime >= 2000000) {
++			SET_REG(spi->registers->control, 0);
++			spi->txBuffer = NULL;
++			spi->txLength = 0;
++			spi->txDone = 0;
++			spi->rxBuffer = NULL;
++			spi->rxLength = 0;
++			spi->rxDone = 0;
++			spi->config &= ~0x200181;
++			SET_REG(spi->registers->config, spi->config);
++			SET_REG(spi->registers->status,
++				GET_REG(spi->registers->status));
++			return -2;
++		}
++		task_yield();
++	}
++
++	return inLen;
++}
++
+ static void spi_irq_handler(uint32_t i)
+ {
+ 	SPIStruct *spi = &SPIData[i];
+ 	uint32_t status = GET_REG(spi->registers->status);
+ 
++	if(spi->txBuffer != NULL)
++	{
++		spi->txIrqCount++;
++		spi->txLastStatus = status;
++	}
++
+ 	if((status & 1) && !(status & 0x400002))
+ 		goto do_rx;
+ 	else if(!(status & 0x400002))
+@@ -304,6 +404,7 @@ static void spi_irq_handler(uint32_t i)
+ 			{
+ 				spi_txdata(spi, spi->txBuffer, spi->txDone, spi->txDone + avail);
+ 				spi->txDone += avail;
++				spi->txLastQueued = spi->txDone;
+ 			}
+ 
+ 			if(spi->txDone >= spi->txLength)
+diff --git a/plat-a4/touchprobe.c b/plat-a4/touchprobe.c
+new file mode 100644
+index 0000000..16dab61
+--- /dev/null
++++ b/plat-a4/touchprobe.c
+@@ -0,0 +1,415 @@
++#include "openiboot.h"
++#include "commands.h"
++#include "gpio.h"
++#include "spi.h"
++#include "timer.h"
++#include "util.h"
++
++#define TOUCH_SPI_BUS 1
++#define TOUCH_RESET_GPIO 0x204
++#define TOUCH_DOWNLOAD_GPIO 0x107
++#define TOUCH_ATN_GPIO 0x205
++#define TOUCH_CS_GPIO 0x601
++
++#define TOUCH_NORMAL_SPEED 83000
++#define TOUCH_FAST_SPEED 4500000
++#define TOUCH_ACK_OK 0x4bc1
++#define TOUCH_ACK_WRITE_OK 0x4ad1
++#define TOUCH_CAL_CHUNK 0x3f0
++
++#define TOUCH_FW_ADDR 0x44100000
++#define TOUCH_FW_LEN 47160
++#define TOUCH_CAL_ADDR 0x4410c000
++#define TOUCH_CAL_LEN 1024
++
++static void touch_set_speed(uint32_t speed)
++{
++	spi_set_baud(TOUCH_SPI_BUS, speed, SPIWordSize8, 1, 1, 1);
++}
++
++static void touch_select(int selected)
++{
++	gpio_custom_io(TOUCH_CS_GPIO, selected ? 2 : 3);
++}
++
++static int touch_tx(uint32_t speed, const uint8_t *data, int len)
++{
++	int ret;
++
++	touch_set_speed(speed);
++	touch_select(1);
++	ret = spi_tx(TOUCH_SPI_BUS, data, len, 1, 0);
++	touch_select(0);
++	return ret == len ? 0 : -1;
++}
++
++static int touch_txrx(const uint8_t *out, uint8_t *in, int len)
++{
++	int ret;
++
++	touch_set_speed(TOUCH_NORMAL_SPEED);
++	touch_select(1);
++	ret = spi_txrx(TOUCH_SPI_BUS, out, len, in, len, 1);
++	touch_select(0);
++	return ret == len ? 0 : -1;
++}
++
++static int touch_wait_atn(uint32_t timeoutMs)
++{
++	uint64_t startTime = timer_get_system_microtime();
++	uint64_t timeoutUs = (uint64_t)timeoutMs * 1000;
++
++	while(timer_get_system_microtime() - startTime < timeoutUs) {
++		if(gpio_pin_state(TOUCH_ATN_GPIO) == 0)
++			return 1;
++		udelay(1000);
++	}
++
++	return 0;
++}
++
++static uint16_t touch_sum(const uint8_t *data, uint32_t len)
++{
++	uint16_t sum = 0;
++
++	while(len--)
++		sum += *data++;
++
++	return sum;
++}
++
++static uint32_t touch_sum32(const uint8_t *data, uint32_t len)
++{
++	uint32_t sum = 0;
++
++	while(len--)
++		sum += *data++;
++
++	return sum;
++}
++
++static void touch_put_u16(uint8_t *data, uint16_t value)
++{
++	data[0] = value >> 8;
++	data[1] = value & 0xff;
++}
++
++static void touch_put_u16r(uint8_t *data, uint16_t value)
++{
++	data[0] = value & 0xff;
++	data[1] = value >> 8;
++}
++
++static uint16_t touch_get_u16r(const uint8_t *data)
++{
++	return (data[1] << 8) | data[0];
++}
++
++static void touch_put_u32(uint8_t *data, uint32_t value)
++{
++	data[2] = value >> 24;
++	data[3] = (value >> 16) & 0xff;
++	data[0] = (value >> 8) & 0xff;
++	data[1] = value & 0xff;
++}
++
++static uint16_t touch_short_ack(void)
++{
++	const uint8_t tx[2] = { 0x1a, 0xa1 };
++	uint8_t rx[2] = { 0, 0 };
++
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return 0xffff;
++
++	return ((uint16_t)rx[0] << 8) | rx[1];
++}
++
++static void touch_drain_boot_acks(void)
++{
++	int i;
++
++	for(i = 0; i < 8; i++) {
++		uint16_t ack;
++
++		if(!touch_wait_atn(200))
++			break;
++		ack = touch_short_ack();
++		bufferPrintf("touchprobe: reset ACK %d = 0x%04x\r\n", i, ack);
++		if(ack == 0xffff)
++			break;
++	}
++}
++
++static void touch_build_data_packet(uint8_t *out, uint32_t address,
++				    const uint8_t *data, uint32_t len)
++{
++	uint32_t i;
++
++	out[0] = 0x30;
++	out[1] = 0x01;
++	touch_put_u16(out + 2, len >> 2);
++	touch_put_u32(out + 4, address);
++	touch_put_u16(out + 8, touch_sum(out + 2, 6));
++
++	for(i = 0; i < len; i += 4) {
++		out[10 + i] = data[i + 1];
++		out[11 + i] = data[i];
++		out[12 + i] = data[i + 3];
++		out[13 + i] = data[i + 2];
++	}
++
++	touch_put_u32(out + 10 + len, touch_sum32(out + 10, len));
++}
++
++static int touch_load_calibration(const uint8_t *cal, uint32_t len)
++{
++	uint8_t packet[TOUCH_CAL_CHUNK + 16];
++	uint32_t left = (len + 3) & ~3;
++	uint32_t offset = 0;
++	uint32_t address = 0x1000c000;
++
++	while(left > 0) {
++		uint32_t chunk = left > TOUCH_CAL_CHUNK ? TOUCH_CAL_CHUNK : left;
++		uint16_t ack;
++
++		packet[0] = 0x18;
++		packet[1] = 0xe1;
++		touch_build_data_packet(packet + 2, address, cal + offset, chunk);
++		if(touch_tx(TOUCH_FAST_SPEED, packet, chunk + 16) < 0)
++			return -1;
++		if(!touch_wait_atn(1000))
++			return -1;
++
++		ack = touch_short_ack();
++		bufferPrintf("touchprobe: calibration ACK at 0x%08x (%u bytes) = 0x%04x\r\n",
++			     address, chunk, ack);
++		if(ack != TOUCH_ACK_OK)
++			return -1;
++
++		address += chunk;
++		offset += chunk;
++		left -= chunk;
++	}
++
++	return 0;
++}
++
++static int touch_is_ack(uint16_t ack)
++{
++	switch(ack) {
++	case 0x1aa1:
++	case 0x18e1:
++	case 0x4879:
++	case 0x1f01:
++	case 0x4969:
++	case 0x4bc1:
++	case 0x4ad1:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
++static int touch_wake_16b(void)
++{
++	uint8_t tx[16], rx[16] = { 0 };
++	int i;
++
++	tx[0] = 0x1a;
++	tx[1] = 0xa1;
++	for(i = 2; i < 16; i += 2) {
++		tx[i] = 0x18;
++		tx[i + 1] = 0xe1;
++	}
++
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return 0;
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return 0;
++
++	return touch_is_ack(touch_get_u16r(rx)) &&
++	       touch_is_ack(touch_get_u16r(rx + 2));
++}
++
++static uint32_t touch_read_reg(uint32_t address)
++{
++	uint8_t tx[8] = { 0 };
++	uint8_t rx[8] = { 0 };
++
++	tx[0] = 0x1c;
++	tx[1] = 0x73;
++	touch_put_u32(tx + 2, address);
++	touch_put_u16(tx + 6, touch_sum(tx + 2, 4));
++
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0 || !touch_wait_atn(200))
++		return 0xffffffff;
++	if(!touch_wake_16b())
++		return 0xffffffff;
++
++	return ((uint32_t)rx[0] << 24) | ((uint32_t)rx[1] << 16) |
++	       ((uint32_t)rx[2] << 8) | rx[3];
++}
++
++static int touch_write_reg(uint32_t address, uint32_t value, uint32_t mask)
++{
++	uint8_t tx[16] = { 0 };
++	uint8_t rx[16] = { 0 };
++
++	touch_put_u16(tx, 0x1e33);
++	touch_put_u32(tx + 2, address);
++	touch_put_u32(tx + 6, mask);
++	touch_put_u32(tx + 10, value);
++	touch_put_u16(tx + 14, touch_sum(tx + 2, 12));
++
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return 0;
++	return touch_get_u16r(rx) == TOUCH_ACK_WRITE_OK;
++}
++
++static uint16_t touch_request_calibration(void)
++{
++	const uint8_t tx[2] = { 0x1f, 0x01 };
++	uint8_t rx[2] = { 0, 0 };
++	uint16_t ack;
++
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return 0xffff;
++	udelay(65000);
++	if(!touch_wait_atn(300))
++		return 0xffff;
++	ack = touch_short_ack();
++	return ack;
++}
++
++static int touch_send_execute(void)
++{
++	uint8_t tx[12] = { 0x1d, 0x53, 0x18, 0x00, 0x10,
++			   0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 };
++	uint8_t rx[12] = { 0 };
++
++	touch_put_u16(tx + 10, touch_sum(tx + 2, 8));
++	if(touch_txrx(tx, rx, sizeof(tx)) < 0)
++		return -1;
++	udelay(50000);
++	return 0;
++}
++
++static int touch_query_e2(void)
++{
++	uint8_t tx[16] = { 0 };
++	uint8_t rx[16] = { 0 };
++	uint8_t discard[16] = { 0 };
++	int i;
++
++	tx[0] = 0xe2;
++	touch_put_u16r(tx + 14, touch_sum(tx, 14));
++	if(touch_txrx(tx, discard, sizeof(tx)) < 0)
++		return -1;
++
++	for(i = 0; i < 4; i++) {
++		if(touch_txrx(tx, rx, sizeof(tx)) == 0 &&
++		   rx[0] == 0xe2 &&
++		   touch_get_u16r(rx + 14) == touch_sum(rx, 14)) {
++			bufferPrintf("touchprobe: E2 interface=%u max-packet=%u\r\n",
++				     rx[2], (rx[4] << 8) | rx[3]);
++			return 0;
++		}
++		udelay(3000);
++	}
++
++	return -1;
++}
++
++static error_t cmd_touchprobe(int argc, char **argv)
++{
++	const uint8_t *fw = (const uint8_t *)TOUCH_FW_ADDR;
++	const uint8_t *cal = (const uint8_t *)TOUCH_CAL_ADDR;
++	uint16_t ack;
++	uint32_t version;
++	int i;
++	int atnLow = 0;
++
++	(void)argv;
++	if(argc != 1) {
++		bufferPrintf("usage: touchprobe\r\n");
++		return -1;
++	}
++
++	bufferPrintf("touchprobe: A4 SPI1, fw=%u bytes cal=%u bytes\r\n",
++		     TOUCH_FW_LEN, TOUCH_CAL_LEN);
++
++	gpio_custom_io(TOUCH_CS_GPIO, 1);
++	gpio_custom_io(TOUCH_CS_GPIO, 3);
++	gpio_custom_io(TOUCH_DOWNLOAD_GPIO, 1);
++	gpio_custom_io(TOUCH_DOWNLOAD_GPIO, 2);
++	gpio_custom_io(TOUCH_RESET_GPIO, 1);
++	gpio_custom_io(TOUCH_RESET_GPIO, 3);
++	gpio_pin_use_as_input(TOUCH_ATN_GPIO);
++
++	gpio_custom_io(TOUCH_RESET_GPIO, 2);
++	udelay(200000);
++	gpio_custom_io(TOUCH_RESET_GPIO, 3);
++	udelay(50000);
++	touch_set_speed(TOUCH_NORMAL_SPEED);
++	touch_drain_boot_acks();
++
++	bufferPrintf("touchprobe: uploading firmware\r\n");
++	if(touch_tx(TOUCH_FAST_SPEED, fw, TOUCH_FW_LEN) < 0) {
++		bufferPrintf("touchprobe: firmware TX failed\r\n");
++		return -1;
++	}
++	if(!touch_wait_atn(1500)) {
++		bufferPrintf("touchprobe: firmware ATN timeout, raw=%d\r\n",
++			     gpio_pin_state(TOUCH_ATN_GPIO));
++		return -1;
++	}
++	ack = touch_short_ack();
++	bufferPrintf("touchprobe: firmware ACK = 0x%04x\r\n", ack);
++	if(ack != TOUCH_ACK_OK) {
++		bufferPrintf("touchprobe: firmware ACK rejected\r\n");
++		return -1;
++	}
++
++	if(touch_load_calibration(cal, TOUCH_CAL_LEN) < 0) {
++		bufferPrintf("touchprobe: calibration transfer failed\r\n");
++		return -1;
++	}
++
++	version = touch_read_reg(0x10008ffc);
++	bufferPrintf("touchprobe: Zephyr2 version = 0x%08x\r\n", version);
++	if(version != 0x5a020028 && version != 0x5a02002a) {
++		if(!touch_write_reg(0x10001c04, 0x18da, 0x1fff) ||
++		   !touch_write_reg(0x10001c08, 0x840000, 0xff0000) ||
++		   !touch_write_reg(0x1000300c, 0x05, 0x85) ||
++		   !touch_write_reg(0x1000304c, 0x20, 0xffffffff)) {
++			bufferPrintf("touchprobe: register initialization failed\r\n");
++			return -1;
++		}
++	}
++
++	ack = touch_request_calibration();
++	bufferPrintf("touchprobe: calibration result = 0x%04x\r\n", ack);
++
++	gpio_custom_io(TOUCH_DOWNLOAD_GPIO, 3);
++	udelay(20000);
++	if(touch_send_execute() < 0) {
++		bufferPrintf("touchprobe: execute transfer failed\r\n");
++		return -1;
++	}
++	if(touch_query_e2() < 0) {
++		bufferPrintf("touchprobe: E2 interface query failed\r\n");
++		return -1;
++	}
++
++	for(i = 0; i < 10; i++) {
++		if(gpio_pin_state(TOUCH_ATN_GPIO) == 0)
++			atnLow++;
++		udelay(100000);
++	}
++	bufferPrintf("touchprobe: ATN low in %d/10 idle samples; no touch reports read\r\n",
++		     atnLow);
++	bufferPrintf("touchprobe: complete\r\n");
++	return SUCCESS;
++}
++
++COMMAND("touchprobe", "Upload Z2 firmware and verify operation-mode E2", cmd_touchprobe);
+diff --git a/scons/ARMEnvironment.SConscript b/scons/ARMEnvironment.SConscript
+index 904b65b..9a4b8d4 100644
+--- a/scons/ARMEnvironment.SConscript
++++ b/scons/ARMEnvironment.SConscript
+@@ -6,17 +6,17 @@ import os
+ 
+ def ARMEnvironment(*a, **kw):
+ 	env = Environment(tools=['gas', 'gcc', 'gnulink', 'ar'], ENV=os.environ, *a, **kw)
+-	plat_flags = ['-mlittle-endian', '-mfpu=vfp', '-mthumb', '-mthumb-interwork', '-fPIC']
++	plat_flags = ['-mlittle-endian', '-mcpu=cortex-a8', '-mfpu=vfp', '-fgnu89-inline', '-fcommon', '-mthumb', '-mthumb-interwork', '-fPIC']
+ 	env.Append(CPPPATH = ['#includes'])
+ 	env.Append(CPPFLAGS = plat_flags+['-nostdlib'])
+ 	env.Append(ASPPFLAGS = ['-xassembler-with-cpp'])
+-	env.Append(LINKFLAGS = plat_flags+['-nostdlib', '--nostdlib', '-Ttext=0x0'])
++	env.Append(LINKFLAGS = plat_flags+['-nostdlib', '-Ttext=0x0'])
+ 	env.Append(LIBS = ['gcc'])
+ 
+ 	env['PROGSUFFIX'] = ''
+ 
+-	if not env.has_key("CROSS"):
+-		if env['ENV'].has_key("CROSS"):
++	if not "CROSS" in env:
++		if "CROSS" in env['ENV']:
+ 			env['CROSS'] = env['ENV']['CROSS']
+ 		else:
+ 			env["CROSS"] = 'arm-elf-'
+diff --git a/scons/Doxygen.SConscript b/scons/Doxygen.SConscript
+index 597ae83..6d0a5ff 100644
+--- a/scons/Doxygen.SConscript
++++ b/scons/Doxygen.SConscript
+@@ -78,9 +78,13 @@ def DoxyfileParse(file_contents):
+          append_data( data, key, new_data, '\\' )
+ 
+    # compress lists of len 1 into single strings
+-   for k, v in data.items():
++   for k in list(data.keys()):
++      v = data[k]
++      if v is None:
++         continue
+       if len(v) == 0:
+          data.pop(k)
++         continue
+ 
+       # items in the following list will be kept as lists and not converted to strings
+       if k in ["INPUT", "FILE_PATTERNS", "EXCLUDE_PATTERNS"]:
+@@ -109,7 +113,7 @@ def DoxySourceScan(node, env, path):
+ 
+    sources = []
+ 
+-   data = DoxyfileParse(node.get_contents())
++   data = DoxyfileParse(node.get_contents().decode("utf-8", "replace") if isinstance(node.get_contents(), bytes) else node.get_contents())
+ 
+    recursive = data.get("RECURSIVE") == "YES"
+ 
+@@ -153,7 +157,7 @@ def DoxyEmitter(source, target, env):
+       "XML": ("NO", "xml"),
+    }
+ 
+-   data = DoxyfileParse(source[0].get_contents())
++   data = DoxyfileParse(source[0].get_contents().decode("utf-8", "replace") if isinstance(source[0].get_contents(), bytes) else source[0].get_contents())
+ 
+    targets = []
+    out_dir = data.get("OUTPUT_DIRECTORY", ".")
+diff --git a/scons/Git.SConscript b/scons/Git.SConscript
+index bc493ed..dfb0017 100644
+--- a/scons/Git.SConscript
++++ b/scons/Git.SConscript
+@@ -3,5 +3,5 @@ import subprocess
+ def GetGitCommit():
+ 	p = subprocess.Popen('git log | head -n1 | cut -b8-14', shell=True, stdout=subprocess.PIPE)
+ 	ret,smth = p.communicate()
+-	return ret[:-1]
++	return ret.decode('utf-8','replace')[:-1]
+ Export('GetGitCommit')
+diff --git a/scons/Module.SConscript b/scons/Module.SConscript
+index 5e07194..ff0506b 100644
+--- a/scons/Module.SConscript
++++ b/scons/Module.SConscript
+@@ -35,7 +35,7 @@ class Module:
+ 			env.Append(**a)
+ 
+ def FindModule(env, name):
+-	if env['MODULES'] != None and env['MODULES'].has_key(name):
++	if env['MODULES'] != None and name in env['MODULES']:
+ 		return env['MODULES'][name]
+ 
+ 	return None
+@@ -58,7 +58,7 @@ env.AddMethod(CreateModule, "CreateModule")
+ def AddModule(env, name):
+ 	mod = env.FindModule(name)
+ 	if mod is None:
+-		print "No such module %s." % name
++		print("No such module %s." % name)
+ 		return None
+ 
+ 	mod.Add(env)
+@@ -130,12 +130,12 @@ def OpenIBootTarget(env, name, fname, flag, sources, img3template=None):
+ 		Alias(name, bin)
+ 		Alias(name+'D', dbin)
+ 
+-	locals()[elf_name] = elf
+-	locals()[delf_name] = delf
+-	locals()[bin_name] = bin
+-	locals()[dbin_name] = dbin
+-	locals()[img3_name] = img3
+-	locals()[dimg3_name] = dimg3
++	globals()[elf_name] = elf
++	globals()[delf_name] = delf
++	globals()[bin_name] = bin
++	globals()[dbin_name] = dbin
++	globals()[img3_name] = img3
++	globals()[dimg3_name] = dimg3
+ 
+ 	Export([elf_name, bin_name, img3_name,
+ 			delf_name, dbin_name, dimg3_name])
+diff --git a/tasks.c b/tasks.c
+index 989bf9f..21768f5 100644
+--- a/tasks.c
++++ b/tasks.c
+@@ -83,37 +83,54 @@ static void task_remove(TaskDescriptor *_t)
+ 	LeaveCriticalSection();
+ }
+ 
++extern void diag_text_print(const char *s);
++
+ void tasks_setup()
+ {
++	diag_text_print("  tasks: setup enter\n");
++
+ 	task_init(&bootstrapTask, "bootstrap", 0);
++	diag_text_print("  tasks: bootstrap ready\n");
+ 	bootstrapTask.state = TASK_RUNNING;
+ 
+ 	task_init(&irqTask, "irq", 0);
++	diag_text_print("  tasks: irq ready\n");
+ 	irqTask.state = TASK_RUNNING;
+ 
+ 	IRQTask = &irqTask;
+ 	IRQBackupTask = NULL;
+ 	CurrentRunning = &bootstrapTask;
++	diag_text_print("  tasks: setup done\n");
+ }
+ 
+ void task_init(TaskDescriptor *_td, char *_name, size_t _stackSize)
+ {
++	diag_text_print("  task_init: enter\n");
++
+ 	memset(_td, 0, sizeof(TaskDescriptor));
++	diag_text_print("  task_init: memset ok\n");
+ 
+ 	_td->identifier1 = TaskDescriptorIdentifier1;
+ 	_td->identifier2 = TaskDescriptorIdentifier2;
+ 	strcpy(_td->taskName, _name);
++	diag_text_print("  task_init: strcpy ok\n");
+ 
+ 	_td->criticalSectionNestCount = 1;
+ 	_td->state = TASK_STOPPED;
+ 
+ 	_td->storageSize = _stackSize;
+ 	_td->storage = _stackSize > 0? malloc(_stackSize): NULL;
++	diag_text_print("  task_init: storage ok\n");
+ 
+ 	_td->taskList.next = _td;
+ 	_td->taskList.prev = _td;
++	diag_text_print("  task_init: list ok\n");
++
++	diag_text_print("  task_init: pre-print\n");
+ 
+ 	bufferPrintf("tasks: Initialized %s.\n", _td->taskName);
++
++	diag_text_print("  task_init: done\n");
+ }
+ 
+ void task_destroy(TaskDescriptor *_td)
+diff --git a/util.c b/util.c
+index 2f5ea3c..51e8487 100644
+--- a/util.c
++++ b/util.c
+@@ -41,6 +41,14 @@ void abort() {
+ }
+ 
+ void panic() {
++#ifdef CONFIG_A4
++	{
++		extern void diag_text_print(const char *s);
++		extern void diag_text_bar(uint32_t color);
++		diag_text_bar(0xFFFF0000);
++		diag_text_print("\n*** PANIC ***\n");
++	}
++#endif
+ 	bufferPrintf("openiboot PANIC!!\r\n");
+ 	while(TRUE);
+ }
+@@ -595,6 +603,10 @@ int addToBuffer(const char* toBuffer, int len) {
+ 	return 1;
+ }
+ 
++#ifdef CONFIG_A4
++void diag_text_print(const char *s);
++#endif
++
+ void bufferPrint(const char* toBuffer)
+ {
+ 	int len = strlen(toBuffer);
+@@ -602,6 +614,11 @@ void bufferPrint(const char* toBuffer)
+ 
+ 	if(printf_handler)
+ 		printf_handler(toBuffer);
++
++#ifdef CONFIG_A4
++	/* mirror every log line to the on-screen text console */
++	diag_text_print(toBuffer);
++#endif
+ }
+ 
+ void uartPrint(const char* toBuffer) {
+@@ -876,3 +893,4 @@ inline void auto_store(void *_ptr, size_t _sz, uint32_t _val)
+ 		return;
+ 	}
+ }
++

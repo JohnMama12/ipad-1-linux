@@ -66,9 +66,21 @@ cat arch/arm/boot/zImage \
     > zImage-k48-6.17
 ```
 
-The initramfs used by the release contains BusyBox and musl from the Alpine
-3.25.1 packages listed in the main README, `lib/modules/6.17.0-rc1+/pmu_i2c_probe.ko`,
+The initramfs used by the release contains BusyBox 1.38.0-r13 and musl
+1.2.6-r7 from the Alpine 3.25.1 packages listed in the main README,
+`lib/modules/6.17.0-rc1+/pmu_i2c_probe.ko`,
 `lib/modules/6.17.0-rc1+/gpio-s5l8930.ko`, and the `initramfs-init` script.
+The exact assembly script is [`../build-tiny-initramfs.sh`](../build-tiny-initramfs.sh)
+(run on the build host after building the kernel/modules and placing the
+Alpine `busybox-1.38.0-r13.*.apk` and `musl-1.2.6-r7.*.apk` packages in
+`/home/user/ipad1-packages`). The initramfs corresponding-source bundle
+(`initramfs-corresponding-sources.tar.gz`, hosted next to the release
+binaries) contains the exact BusyBox APKBUILD/patches/`busyboxconfig`,
+upstream `busybox-1.38.0.tar.bz2`, musl APKBUILD/patches and
+`musl-1.2.6.tar.gz`, the module sources, `initramfs-init`, the assembly
+script, and the exact `initramfs-tiny.cpio.gz` listing/checksum. The
+released archive is 1,099,860 bytes, SHA-256
+`75bec82b92f6559eb264ef828011d795c3989d85c9a9cc153edd532458635313`.
 
 ## License
 

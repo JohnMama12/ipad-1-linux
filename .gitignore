@@ -9,6 +9,9 @@
 !.gitignore
 !README.md
 
+# Allow license texts shipped with the binaries
+!LICENSE*
+
 # Allow the Linux-native boot handoff helper
 !handoff_617_run.py
 
@@ -55,6 +58,9 @@ docs/images/*
 scripts/*
 !scripts/build-rootfs.sh
 
+# Allow initramfs assembly script (corresponding source recipe)
+!build-tiny-initramfs.sh
+
 # Allow corresponding kernel source, config, initramfs init and PMU module (GPL-2.0)
 !kernel/
 kernel/*
@@ -72,6 +78,13 @@ release/
 build-rootfs-work/
 *.tar.gz
 *.sha256
+
+# Allow authoritative OpeniBoot corresponding-source patch/patched tree
+!sources/
+sources/*
+!sources/openiboot-ipad1.patch
+!sources/openiboot-ipad1-patched-tree.tar.gz
+!sources/initramfs-corresponding-sources.tar.gz
 
 # Always ignore sensitive / binary / temporary patterns even if un-ignored later
 *.bin

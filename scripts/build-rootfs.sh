@@ -72,6 +72,24 @@ if [ -f /rootfs/usr/share/glycin-loaders/2+/conf.d/glycin-image-rs.conf ]; then
 fi
 '
 
+echo "=== [3b/6] Building and installing the project PNG loader (gdk-pixbuf 2.42 ABI) ==="
+sudo docker run --rm --platform linux/arm/v7 \
+    -v "$DESKTOP_DIR:/src:rw" \
+    -v "$STAGE:/rootfs:rw" \
+    "alpine:$PIXBUF_ALPINE_VER" sh -euc '
+cd /src
+sh ./build_png_loader.sh
+install -m 755 /src/libpixbufloader-png.so \
+    /rootfs/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so
+rm -f /src/libpixbufloader-png.so
+'
+sudo docker run --rm --platform linux/arm/v7 \
+    -v "$STAGE:/rootfs:rw" \
+    "alpine:$PIXBUF_ALPINE_VER" sh -euc '
+chroot /rootfs /usr/bin/gdk-pixbuf-query-loaders \
+    > /rootfs/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+'
+
 echo "=== [4/6] Building ipad1-buttond and ipad1-desktopd (arm/v7) ==="
 sudo docker build --platform linux/arm/v7 -t "$BUILD_IMG" "$DESKTOP_DIR"
 sudo docker run --rm --platform linux/arm/v7 \
@@ -85,6 +103,7 @@ sudo mkdir -p \
     "$STAGE/etc/profile.d" \
     "$STAGE/usr/local/bin" \
     "$STAGE/usr/share/ipad1" \
+    "$STAGE/usr/share/licenses/ipad1" \
     "$STAGE/usr/share/applications" \
     "$STAGE/root/.config/openbox" \
     "$STAGE/root/.config/tint2" \
@@ -103,6 +122,15 @@ sudo install -m 755 "$DESKTOP_DIR/ipad1-sysinit.sh" "$STAGE/usr/local/bin/ipad1-
 sudo install -m 644 "$DESKTOP_DIR/ipad1-startx.sh" "$STAGE/etc/profile.d/ipad1-startx.sh"
 sudo install -m 644 "$DESKTOP_DIR/ipad1-start.desktop" "$STAGE/usr/share/applications/ipad1-start.desktop"
 sudo install -m 644 "$DESKTOP_DIR/wallpaper.png" "$STAGE/usr/share/ipad1/wallpaper.png"
+
+# Ship license texts with the rootfs binaries (GPL-2.0, GPL-3.0, LGPL, MIT)
+sudo install -m 644 \
+    "$REPO_ROOT/LICENSE.GPL-2.0.txt" \
+    "$REPO_ROOT/LICENSE.GPL-3.0.txt" \
+    "$REPO_ROOT/LICENSE.LGPL-2.1.txt" \
+    "$REPO_ROOT/LICENSE.LGPL-3.0.txt" \
+    "$REPO_ROOT/LICENSE.MIT.txt" \
+    "$STAGE/usr/share/licenses/ipad1/"
 
 sudo install -m 644 "$DESKTOP_DIR/autostart.new" "$STAGE/root/.config/openbox/autostart"
 sudo install -m 644 "$DESKTOP_DIR/rc.xml" "$STAGE/root/.config/openbox/rc.xml"
@@ -203,7 +231,7 @@ EOF
 
 # Remove stale build artifacts in desktop-work so the git tree stays clean
 sudo rm -f "$DESKTOP_DIR/ipad1-buttond" "$DESKTOP_DIR/ipad1-desktopd"
-sudo chown -R root:root "$STAGE/etc" "$STAGE/root"
+sudo chown -R root:root "$STAGE/etc" "$STAGE/root" "$STAGE/usr/share/licenses"
 
 echo "=== [6/6] Packing clean tarball: $OUT_TAR ==="
 sudo tar -czf "$OUT_TAR" \
