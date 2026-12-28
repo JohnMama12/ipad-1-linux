@@ -27,6 +27,8 @@ desktop-work/*
 !desktop-work/build.sh
 !desktop-work/ipad1-buttond.c
 !desktop-work/ipad1-desktopd.c
+!desktop-work/libpixbufloader-png.c
+!desktop-work/build_png_loader.sh
 !desktop-work/ipad1-startx.sh
 !desktop-work/ipad1-sysinit.sh
 !desktop-work/ipad1-start.desktop

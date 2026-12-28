@@ -1,9 +1,9 @@
 diff --git a/MODIFICATION-NOTICE.txt b/MODIFICATION-NOTICE.txt
 new file mode 100644
-index 0000000..e351a7e
+index 0000000..9c0001d
 --- /dev/null
 +++ b/MODIFICATION-NOTICE.txt
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,125 @@
 +OpeniBoot iPad 1G (A4/S5L8930) modification notice
 +===================================================
 +
@@ -11,8 +11,9 @@ index 0000000..e351a7e
 +Upstream base commit: 866562fdb1cfd019bcd77885c80fbf0af65d5c15
 +Upstream license: GNU General Public License version 3 (see LICENSE.txt)
 +
-+Modifications by: JohnMama12 (https://github.com/JohnMama12/ipad1-linux)
++Modifications by: JohnMama12 (https://github.com/JohnMama12/ipad-1-linux)
 +Modification dates: 2026-11-10 through 2026-12-24 (last source change 2026-12-24)
++Corresponding-source packaging updated: 2026-12-27
 +Release binary ipad_1g_openiboot.bin built: 2026-12-24
 +
 +The patched OpeniBoot source in this archive is distributed under the
@@ -112,8 +113,20 @@ index 0000000..e351a7e
 +  - trim_actions.py
 +  - write_ipad1g_scons.py
 +
++mk8900image host libraries
++--------------------------
++Upstream OpeniBoot ships prebuilt host static archives under
++mk8900image/{x86,x86_64,mac-x86}/libxpwn.a and libcommon.a from an older
++iDroid xpwn build. To avoid distributing those prebuilt binaries without
++corresponding source, this patched source tree omits the six archives and
++bundles the xpwn library source under mk8900image/xpwn-source/ together
++with mk8900image/XPWN-BUILDING.txt and mk8900image/build_xpwn_libs.sh.
++Run the build script to regenerate the archives before running scons.
++
 +Build toolchain used on the build box:
 +  arm-none-eabi-gcc 14.2.1, scons 4.8.1
++  (host mk8900image needs gcc, binutils, libpng-dev, libssl-dev,
++   zlib1g-dev, libbz2-dev and the bundled xpwn-source/minizip headers)
 +Build command: CROSS=arm-none-eabi- scons iPad1G
 +The resulting binary reports: openiboot 0.3 commit 866562f for iPad 1G
 diff --git a/SConstruct b/SConstruct
@@ -931,6 +944,159 @@ index 0db5375..26ac859 100644
  mk8900image = henv.Program('mk8900image', ['mk8900image.c'] + libs, LIBPATH='/usr/X11/lib', LIBS=['m', 'dl', 'png', 'crypto', 'z'])
  
  def generate_actions(source, target, env, for_sig=False, **kw):
+diff --git a/mk8900image/XPWN-BUILDING.txt b/mk8900image/XPWN-BUILDING.txt
+new file mode 100644
+index 0000000..6427d75
+--- /dev/null
++++ b/mk8900image/XPWN-BUILDING.txt
+@@ -0,0 +1,77 @@
++mk8900image host libraries (libxpwn.a and libcommon.a)
++======================================================
++
++Upstream OpeniBoot (base commit 866562fdb1cfd019bcd77885c80fbf0af65d5c15)
++ships six prebuilt host archives:
++
++  mk8900image/x86/libcommon.a
++  mk8900image/x86/libxpwn.a
++  mk8900image/x86_64/libcommon.a
++  mk8900image/x86_64/libxpwn.a
++  mk8900image/mac-x86/libcommon.a
++  mk8900image/mac-x86/libxpwn.a
++
++Those archives were compiled in 2010 from an older iDroid xpwn tree and
++are not accompanied by source in the upstream OpeniBoot repository. This
++corresponding-source tarball does not redistribute those prebuilt binary
++archives. Instead it bundles the needed xpwn source and a build script so
++the host libraries can be rebuilt from source:
++
++  mk8900image/xpwn-source/       Source snapshot (see provenance below)
++  mk8900image/build_xpwn_libs.sh Build script
++
++Provenance of mk8900image/xpwn-source/
++---------------------------------------
++Upstream project: https://github.com/planetbeing/xpwn
++Commit: 20c32e5c12d1b22a9d55a59a0ff6267f539b77f4
++License: GNU General Public License version 3 (see xpwn-source/LICENSE)
++Included: the common, includes, ipsw-patch, and minizip source trees
++needed to compile libcommon.a and libxpwn.a, plus LICENSE, README.markdown
++and top-level CMakeLists.txt. Large unrelated FirmwareBundles, bundles,
++GUI/iDevice/QuickTime SDK files and the upstream .git metadata are omitted.
++
++The two libraries are built from these source files:
++
++  libcommon.a: common/abstractfile.c, common/base64.c
++  libxpwn.a:   ipsw-patch/8900.c, bspatch.c, ibootim.c, img2.c, img3.c,
++               libxpwn.c, lzss.c, lzssfile.c, nor_files.c, outputstate.c,
++               plist.c, pwnutil.c
++
++(Outputstate/bspatch include <unzip.h>/<zip.h> from the bundled minizip
++directory and <bzlib.h> from the system bzip2 development package.)
++
++Build requirements
++------------------
++A host C compiler with binutils (gcc, ar), make is not required, and the
++development headers for OpenSSL, zlib, libpng and bzip2. On Debian/Ubuntu:
++
++  sudo apt-get install gcc binutils libssl-dev zlib1g-dev libpng-dev libbz2-dev
++
++On Alpine (used for the build container/host):
++
++  apk add gcc musl-dev binutils openssl-dev zlib-dev libpng-dev bzip2-dev
++
++Building the libraries
++----------------------
++From the root of the extracted OpeniBoot source tree:
++
++  sh mk8900image/build_xpwn_libs.sh
++
++The script compiles with -std=gnu89 (the 2010 xpwn code uses implicit-int
++constructs rejected by newer GCC defaults), creates libcommon.a and
++libxpwn.a in a temporary build directory, and installs them into the
++architecture-appropriate mk8900image subdirectory:
++
++  Linux x86_64  -> mk8900image/x86_64/
++  Linux x86     -> mk8900image/x86/
++  Darwin        -> mk8900image/mac-x86/
++
++After that, build OpeniBoot as usual:
++
++  CROSS=arm-none-eabi- scons iPad1G
++
++The resulting mk8900image host tool links the regenerated archives with
++the libraries specified in mk8900image/SConscript (-lm -ldl -lpng -lcrypto
++-lz). The released ipad_1g_openiboot.bin corresponds to the patched source
++and the prebuilt host toolchain described in MODIFICATION-NOTICE.txt; it
++reports "openiboot 0.3 commit 866562f for iPad 1G".
+diff --git a/mk8900image/build_xpwn_libs.sh b/mk8900image/build_xpwn_libs.sh
+new file mode 100755
+index 0000000..695eed4
+--- /dev/null
++++ b/mk8900image/build_xpwn_libs.sh
+@@ -0,0 +1,64 @@
++#!/bin/sh
++# Build mk8900image host libraries (libcommon.a and libxpwn.a) from the
++# bundled xpwn source snapshot. See XPWN-BUILDING.txt in this directory.
++set -eu
++
++DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
++SRC="$DIR/xpwn-source"
++BUILD="${TMPDIR:-/tmp}/ipad1-xpwn-build-$$"
++CC="${CC:-gcc}"
++AR="${AR:-ar}"
++CFLAGS="${CFLAGS:--O2 -std=gnu89}"
++CPPFLAGS="${CPPFLAGS:-} -I$SRC/includes -I$SRC/minizip"
++
++cleanup() {
++    rm -rf "$BUILD"
++}
++trap cleanup EXIT INT TERM
++
++if [ ! -f "$SRC/common/abstractfile.c" ]; then
++    echo "error: missing bundled xpwn source at $SRC" >&2
++    exit 1
++fi
++
++mkdir -p "$BUILD"
++cd "$BUILD"
++
++# shellcheck disable=SC2086
++$CC $CPPFLAGS $CFLAGS -c \
++    "$SRC/common/abstractfile.c" \
++    "$SRC/common/base64.c"
++$AR rcs libcommon.a abstractfile.o base64.o
++
++# shellcheck disable=SC2086
++$CC $CPPFLAGS $CFLAGS -c \
++    "$SRC/ipsw-patch/8900.c" \
++    "$SRC/ipsw-patch/bspatch.c" \
++    "$SRC/ipsw-patch/ibootim.c" \
++    "$SRC/ipsw-patch/img2.c" \
++    "$SRC/ipsw-patch/img3.c" \
++    "$SRC/ipsw-patch/libxpwn.c" \
++    "$SRC/ipsw-patch/lzss.c" \
++    "$SRC/ipsw-patch/lzssfile.c" \
++    "$SRC/ipsw-patch/nor_files.c" \
++    "$SRC/ipsw-patch/outputstate.c" \
++    "$SRC/ipsw-patch/plist.c" \
++    "$SRC/ipsw-patch/pwnutil.c"
++$AR rcs libxpwn.a \
++    8900.o bspatch.o ibootim.o img2.o img3.o libxpwn.o lzss.o lzssfile.o \
++    nor_files.o outputstate.o plist.o pwnutil.o
++
++case "$(uname -s)-$(uname -m)" in
++    Linux-x86_64) DEST="$DIR/x86_64" ;;
++    Linux-i386|Linux-i486|Linux-i586|Linux-i686) DEST="$DIR/x86" ;;
++    Darwin-*) DEST="$DIR/mac-x86" ;;
++    *)
++        echo "warning: unrecognized host $(uname -s) $(uname -m); installing to x86_64" >&2
++        DEST="$DIR/x86_64"
++        ;;
++esac
++
++mkdir -p "$DEST"
++cp -f libcommon.a "$DEST/libcommon.a"
++cp -f libxpwn.a "$DEST/libxpwn.a"
++echo "Installed $DEST/libcommon.a and $DEST/libxpwn.a"
 diff --git a/mk8900image/mk8900image.c b/mk8900image/mk8900image.c
 index 4ad42ae..16876c3 100644
 --- a/mk8900image/mk8900image.c
