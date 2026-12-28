@@ -8,8 +8,11 @@ chmod 700 /run/user/0 /root
 
 grep -q " /dev/pts " /proc/mounts || mount -t devpts devpts /dev/pts
 
-# Clean stale X locks / wrong-home artifacts from prior boots
-rm -f /.Xauthority /.serverauth.* /root/.Xauthority /root/.serverauth.* /root/.ICEauthority /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
+# Clean stale X locks / wrong-home artifacts from prior boots.
+# .Xauthority-c/-l are xauth lock files; after an unclean shutdown they can
+# have mtimes in the future (the iPad RTC starts at 1970), which makes xauth
+# block on them for minutes and leave X without an auth cookie (black screen).
+rm -f /.Xauthority /.Xauthority-* /.serverauth.* /root/.Xauthority /root/.Xauthority-* /root/.serverauth.* /root/.ICEauthority /root/.ICEauthority-* /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
 rm -rf /.cache 2>/dev/null
 rm -f /var/log/ipad1-buttond.log /var/log/ipad1-buttond-diag.log /var/log/ipad1-desktopd.log /var/log/ipad1-pcmanfm.log /var/log/ipad1-usbmon.log /var/log/ipad1-session.log /var/log/ipad1-xsession.log /var/log/tint2.log /var/log/onboard.log
 

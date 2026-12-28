@@ -25,6 +25,9 @@ if [ -z "$DISPLAY" ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ]; then
     sync
     # Ensure kernel printk (e.g., gpio-s5l8930 button pr_err) cannot overwrite Xorg fb0
     echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+    # Remove stale xauth locks (future-dated after hard power-off because RTC=1970)
+    rm -f /root/.Xauthority /root/.Xauthority-* /root/.serverauth.* /root/.ICEauthority* \
+          /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
     startx >> "$LOG" 2>&1
     rc=$?
     echo "=== startx exited rc=$rc $(date) ===" >> "$LOG"
